@@ -1,0 +1,22 @@
+[Unit]
+Description=Crustank bots
+BindsTo=crustank-server.service
+After=crustank-server.service
+
+[Service]
+User=crustank
+EnvironmentFile=/etc/crustank.env
+ExecStartPre=/bin/sleep 2
+ExecStart=/opt/crustank/crustank-bots $BOTS net ws://127.0.0.1:${PORT}/ws
+Restart=always
+RestartSec=2
+CPUWeight=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=crustank-server.service
