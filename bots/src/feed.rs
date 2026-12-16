@@ -98,7 +98,7 @@ impl Feed {
             Some(Kind::Leaderboard(board)) => {
                 self.score = board.own.map_or(self.score, |place| place.score);
             }
-            None => {}
+            Some(Kind::Pong(_) | Kind::Status(_)) | None => {}
         }
     }
 
@@ -240,6 +240,7 @@ mod tests {
                 })
                 .collect(),
             ack: 0,
+            choked: 0,
         }))
     }
 

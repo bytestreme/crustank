@@ -26,6 +26,7 @@ id crustank > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/s
 cat > /etc/sysctl.d/90-crustank.conf <<LIMITS
 net.core.rmem_max = 4194304
 net.core.wmem_max = 4194304
+kernel.bpf_stats_enabled = 1
 LIMITS
 sysctl --quiet --system
 

@@ -9,14 +9,14 @@ const REWIND = PARAMS.get("rewind") !== "0";
 const ONLY_WEBSOCKET = PARAMS.get("transport") === "websocket";
 const WATCH = PARAMS.has("watch");
 
-const LARGEST_SCALE = 3;
 const LARGEST_CANVAS = 3072;
 const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
+const SHOWN_PLACES = 8;
 const REPEATED_INPUTS = 16;
 const WEBTRANSPORT_PATIENCE_MS = 3000;
 
-let SCALE = LARGEST_SCALE;
+let SCALE = 3;
 let TILE = 0;
 let FIELD_TILES = 0;
 let TANK_SIZE = 0;
@@ -47,20 +47,20 @@ const TILE_BRICK = 1;
 const TILE_CONCRETE = 2;
 
 const MY_COLORS = { tracks: 0x8a6a1f, hull: 0xf2c14e };
-const OTHER_COLORS = { tracks: 0x4f6b3a, hull: 0x8fbf5a };
-const WATCHED_COLORS = [
-  { tracks: 0x8a6a1f, hull: 0xf2c14e },
+const OTHER_COLORS = [
   { tracks: 0x7d3029, hull: 0xe2705f },
   { tracks: 0x2f5d7a, hull: 0x62b0e0 },
   { tracks: 0x4f6b3a, hull: 0x8fbf5a },
   { tracks: 0x5d417a, hull: 0xb48ae0 },
-  { tracks: 0x7a5330, hull: 0xe09a5a },
   { tracks: 0x2b6b62, hull: 0x58c4b4 },
   { tracks: 0x7a3a5e, hull: 0xe07ab0 },
+  { tracks: 0x7a4a24, hull: 0xe08a3e },
+  { tracks: 0x4a5560, hull: 0xb9c4ce },
+  { tracks: 0x3d4a8a, hull: 0x7f93f0 },
+  { tracks: 0x2f6b3f, hull: 0x5fd07f },
+  { tracks: 0x6b4a3a, hull: 0xc09a80 },
 ];
 
-const statusEl = document.getElementById("status");
-const infoEl = document.getElementById("info");
 const fieldEl = document.getElementById("field");
 const scoresEl = document.getElementById("scores");
 
@@ -71,8 +71,6 @@ const wallChunks = new Map();
 const bulletsLayer = new PIXI.Graphics();
 const tanksLayer = new PIXI.Container();
 const tankViews = new Map();
-const labelsLayer = new PIXI.Container();
-const labels = new Map();
 
 const held = [];
 const pending = [];
@@ -90,30 +88,46 @@ let link = null;
 let myId = null;
 let shownTiles = null;
 let shownScores = "";
+let receivedBytes = 0;
 let ServerMessage = null;
 let ClientMessage = null;
 let Delta = null;
 let Snapshot = null;
+let Status = null;
 let Leaderboard = null;
 
 start();
 
-function otherMode() {
+function address(changes) {
   const params = new URLSearchParams(location.search);
-  if (WATCH) {
-    params.delete("watch");
-  } else {
-    params.set("watch", "");
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) {
+      params.delete(name);
+    } else {
+      params.set(name, value);
+    }
   }
-  const query = params.toString().replace("watch=", "watch");
+  const query = params.toString().replace(/=(?=&|$)/g, "");
   return query === "" ? location.pathname : `?${query}`;
 }
 
-async function start() {
-  const modeEl = document.getElementById("mode");
-  modeEl.href = otherMode();
-  modeEl.textContent = WATCH ? "Play" : "Watch the whole map";
+function showModes() {
+  const links = {
+    play: { watch: null },
+    watch: { watch: "" },
+    webtransport: { transport: null },
+    websocket: { transport: "websocket" },
+  };
+  for (const [id, changes] of Object.entries(links)) {
+    document.getElementById(id).href = address(changes);
+  }
+  document.getElementById(WATCH ? "watch" : "play").className = "current";
   document.getElementById("keys").hidden = WATCH;
+  hud.delay(LAG);
+}
+
+async function start() {
+  showModes();
   await wasm_bindgen();
   TILE = wasm_bindgen.tile();
   TANK_SIZE = wasm_bindgen.tank_size();
@@ -123,7 +137,7 @@ async function start() {
 
   await app.init({ background: 0x1d2226 });
   fieldEl.append(app.canvas);
-  world.addChild(wallsLayer, bulletsLayer, tanksLayer, labelsLayer);
+  world.addChild(wallsLayer, bulletsLayer, tanksLayer);
   app.stage.addChild(world);
 
   const schema = await protobuf.load("crustank.proto");
@@ -131,9 +145,11 @@ async function start() {
   ClientMessage = schema.lookupType("crustank.ClientMessage");
   Delta = schema.lookupType("crustank.Delta");
   Snapshot = schema.lookupType("crustank.Snapshot");
+  Status = schema.lookupType("crustank.Status");
   Leaderboard = schema.lookupType("crustank.Leaderboard");
   await connect();
   setInterval(tick, TICK_MS);
+  setInterval(ping, hud.PING_EVERY_MS);
   app.ticker.add(frame);
 }
 
@@ -142,14 +158,12 @@ async function connect() {
 }
 
 function showConnected(name) {
-  statusEl.textContent = `connected over ${name}`;
-  if (LAG > 0) {
-    statusEl.textContent += `, artificial delay ${LAG} ms`;
-  }
+  hud.link("open", name);
 }
 
 function showDisconnected() {
-  statusEl.textContent = "disconnected";
+  hud.link("disconnected");
+  hud.lost("Connection lost", "reload the page to come back");
 }
 
 function openWebSocket() {
@@ -282,17 +296,33 @@ function delayed(action) {
   }
 }
 
+function fittingScale(view) {
+  const room = fieldEl.clientWidth * (window.devicePixelRatio || 1);
+  const scale = Math.min(room, LARGEST_CANVAS) / view;
+  return Math.max(1, Math.floor(scale * TILE)) / TILE;
+}
+
 function receive(bytes) {
   const message = ServerMessage.decode(bytes);
+  receivedBytes = bytes.length;
+  hud.received(bytes.length);
+  if (message.kind === "pong") {
+    hud.pong(message.pong.id);
+    return;
+  }
+  if (message.kind === "status") {
+    hud.status(Status.toObject(message.status, { defaults: true, longs: Number }));
+    return;
+  }
   if (message.kind === "welcome") {
     if (message.welcome.protocol !== PROTOCOL_VERSION) {
-      statusEl.textContent = "protocol version mismatch, reload the page";
       link?.close();
+      hud.lost("A new version is out", "reload the page");
       return;
     }
     myId = message.welcome.id;
     FIELD_TILES = message.welcome.fieldTiles;
-    SCALE = Math.min(LARGEST_SCALE, LARGEST_CANVAS / (message.welcome.viewTiles * TILE));
+    SCALE = fittingScale(message.welcome.viewTiles * TILE);
     FIELD_SIZE = FIELD_TILES * TILE * SCALE;
     VIEW_SIZE = message.welcome.viewTiles * TILE * SCALE;
     CHUNK_TILES = message.welcome.chunkTiles;
@@ -319,30 +349,24 @@ function receive(bytes) {
       return;
     }
     latest = { tick: snapshot.tick, tanks: snapshot.tanks, bullets: snapshot.bullets };
-    settle(snapshot.ack);
+    settle(snapshot.ack, snapshot.choked);
     return;
   }
   const delta = Delta.toObject(message.delta, { defaults: true });
   applyDelta(delta);
-  settle(delta.ack);
+  settle(delta.ack, delta.choked);
 }
 
-function settle(ack) {
+function settle(ack, choked) {
   while (pending.length > 0 && pending[0].sequence <= ack) {
     pending.shift();
   }
-  infoEl.textContent = whatIsGoingOn();
+  hud.update(latest.tick, choked, receivedBytes);
+  if (!WATCH) {
+    hud.life(latest.tanks.some((tank) => tank.id === myId));
+  }
   remember(latest);
   reconcile();
-}
-
-function whatIsGoingOn() {
-  if (WATCH) {
-    return `watching, ${latest.tanks.length} tanks on the map`;
-  }
-  return latest.tanks.some((tank) => tank.id === myId)
-    ? `you are player ${myId}, tick ${latest.tick}, unconfirmed commands: ${pending.length}`
-    : `you are player ${myId}, destroyed, back in a moment`;
 }
 
 function remember(state) {
@@ -416,6 +440,7 @@ function isJump(from, to) {
 }
 
 function frame() {
+  hud.frame();
   if (latest === null) {
     return;
   }
@@ -563,14 +588,24 @@ function tick() {
     sendPending();
   } else {
     const bytes = ClientMessage.encode({ input }).finish();
-    delayed(() => link.send(bytes));
+    post(bytes);
+  }
+}
+
+function post(bytes) {
+  hud.sent(bytes.length);
+  delayed(() => link.send(bytes));
+}
+
+function ping() {
+  if (link !== null && link.isOpen()) {
+    post(ClientMessage.encode({ ping: { id: hud.nextPing() } }).finish());
   }
 }
 
 function sendPending() {
   const inputs = pending.slice(-REPEATED_INPUTS);
-  const bytes = ClientMessage.encode({ inputs: { inputs } }).finish();
-  delayed(() => link.send(bytes));
+  post(ClientMessage.encode({ inputs: { inputs } }).finish());
 }
 
 function seenTick() {
@@ -598,17 +633,12 @@ function render(state) {
     view.position.set(tank.x * SCALE + half, tank.y * SCALE + half);
     view.rotation = ANGLES[tank.direction];
     alive.add(tank.id);
-    if (WATCH) {
-      renderLabel(tank);
-    }
   }
 
   for (const [id, view] of tankViews) {
     if (!alive.has(id)) {
       view.destroy();
       tankViews.delete(id);
-      labels.get(id)?.destroy();
-      labels.delete(id);
     }
   }
 
@@ -616,25 +646,7 @@ function render(state) {
 }
 
 function colorsOf(id) {
-  if (WATCH) {
-    return WATCHED_COLORS[id % WATCHED_COLORS.length];
-  }
-  return id === myId ? MY_COLORS : OTHER_COLORS;
-}
-
-function renderLabel(tank) {
-  let label = labels.get(tank.id);
-  if (label === undefined) {
-    label = new PIXI.Text({
-      text: String(tank.id),
-      style: { fill: 0xe8eef2, fontFamily: "system-ui, sans-serif", fontSize: 11 * SCALE },
-    });
-    label.anchor.set(0.5, 1);
-    labels.set(tank.id, label);
-    labelsLayer.addChild(label);
-  }
-  const above = tank.y > TANK_SIZE ? 0 : TANK_SIZE * 1.9;
-  label.position.set((tank.x + TANK_SIZE / 2) * SCALE, (tank.y + above) * SCALE);
+  return !WATCH && id === myId ? MY_COLORS : OTHER_COLORS[id % OTHER_COLORS.length];
 }
 
 function applyDelta(delta) {
@@ -693,30 +705,36 @@ function merge(items, changed, goneIds) {
 }
 
 function renderScores(board) {
-  const places = [...board.top];
+  const places = board.top.slice(0, SHOWN_PLACES);
   if (board.own !== null && !places.some((place) => place.id === board.own.id)) {
-    places.push(board.own);
+    places[Math.min(places.length, SHOWN_PLACES - 1)] = board.own;
   }
-  const lines = [
-    `players: ${board.players}`,
-    ...places.map(({ place, id, score }) => {
-      const name = id === myId ? `player ${id} (you)` : `player ${id}`;
-      return `${place}. ${name}: ${score}`;
-    }),
-  ];
-
-  const text = lines.join("\n");
-  if (text === shownScores) {
+  if (document.getElementById("server").hidden) {
+    document.getElementById("players").textContent = `${board.players} playing`;
+  }
+  const fresh = JSON.stringify(places);
+  if (fresh === shownScores) {
     return;
   }
-  shownScores = text;
-  scoresEl.replaceChildren(
-    ...lines.map((line) => {
-      const item = document.createElement("li");
-      item.textContent = line;
-      return item;
-    }),
-  );
+  shownScores = fresh;
+  scoresEl.replaceChildren(...places.map(scoreLine));
+}
+
+function scoreLine({ place, id, score }) {
+  const isMine = !WATCH && id === myId;
+  const line = document.createElement("li");
+  line.className = isMine ? "mine" : "";
+  const part = (tag, className, content) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = content;
+    return element;
+  };
+  const chip = part("span", "chip", "");
+  chip.style.background = `#${colorsOf(id).hull.toString(16).padStart(6, "0")}`;
+  const name = isMine ? `you, player ${id}` : `player ${id}`;
+  line.append(part("span", "place", place), chip, part("span", "", name), part("b", "", score));
+  return line;
 }
 
 function renderBullets(bullets) {
@@ -756,7 +774,7 @@ function drawChunk(chunk) {
 }
 
 function drawBrick(graphics, x, y, size) {
-  const gap = Math.min(2, size / 8);
+  const gap = size / 12;
   const brickHeight = (size - gap * 3) / 2;
   const brickWidth = (size - gap * 3) / 2;
 
@@ -771,7 +789,7 @@ function drawBrick(graphics, x, y, size) {
 }
 
 function drawConcrete(graphics, x, y, size) {
-  const inset = Math.min(4, size / 6);
+  const inset = size / 6;
   graphics.rect(x, y, size, size).fill(0x6f7a85);
   graphics.rect(x + inset, y + inset, size - inset * 2, size - inset * 2).fill(0xaab4be);
 }

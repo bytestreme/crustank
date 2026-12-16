@@ -22,7 +22,7 @@ use wtransport::{
 };
 
 use crate::{
-    runtime::{Shared, Visit},
+    runtime::{Shared, Visit, fresh},
     wire,
 };
 
@@ -37,10 +37,20 @@ const SILENCE: Duration = Duration::from_secs(10);
 const OWN_RENEWAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FILES_RENEWAL: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Settings {
-    pub address: SocketAddr,
-    pub files: Option<Files>,
+    socket: UdpSocket,
+    files: Option<Files>,
+}
+
+impl Settings {
+    pub fn bind(address: SocketAddr, files: Option<Files>) -> io::Result<Self> {
+        let socket = UdpSocket::bind(address)?;
+        let options = SockRef::from(&socket);
+        let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = options.set_send_buffer_size(SOCKET_BUFFER);
+        Ok(Self { socket, files })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +77,7 @@ impl Door {
         let identity = identity(settings.files.as_ref()).await?;
         let fingerprint = fingerprint(&identity);
         let config = ServerConfig::builder()
-            .with_bind_socket(roomy_socket(settings.address)?)
+            .with_bind_socket(settings.socket)
             .with_custom_transport(identity, transport()?)
             .build();
         let trust = match settings.files {
@@ -154,14 +164,6 @@ fn transport() -> Result<QuicTransportConfig, Box<dyn Error>> {
     Ok(transport)
 }
 
-fn roomy_socket(address: SocketAddr) -> io::Result<UdpSocket> {
-    let socket = UdpSocket::bind(address)?;
-    let options = SockRef::from(&socket);
-    let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
-    let _ = options.set_send_buffer_size(SOCKET_BUFFER);
-    Ok(socket)
-}
-
 async fn greet(session: IncomingSession, shared: Arc<Shared>) {
     let Ok(request) = session.await else {
         return;
@@ -196,6 +198,7 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
     let connection = Arc::new(connection);
     let mut worlds = shared.worlds.subscribe();
     let mut viewer = visit.viewer();
+    let mut status = visit.status();
     let mut large: Option<JoinHandle<()>> = None;
 
     loop {
@@ -204,8 +207,10 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 let Ok(datagram) = datagram else {
                     break;
                 };
-                for command in wire::inputs(&datagram) {
-                    visit.obey(command).await;
+                if let Some(request) = wire::request(&datagram)
+                    && let Some(answer) = visit.answer(request).await
+                {
+                    let _ = connection.send_datagram(&answer);
                 }
             }
             changed = worlds.changed() => {
@@ -215,16 +220,23 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 let world = Arc::clone(&worlds.borrow_and_update());
 
                 if let Some(snapshot) = viewer.snapshot(&world) {
-                    shared.stats.sent(snapshot.len());
-                    match connection.send_datagram(&snapshot) {
-                        Ok(()) => {}
-                        Err(SendDatagramError::TooLarge) => {
-                            if large.as_ref().is_none_or(JoinHandle::is_finished) {
-                                let connection = Arc::clone(&connection);
-                                large = Some(tokio::spawn(send_alone(connection, snapshot)));
-                            }
+                    let room = connection.quic_connection().datagram_send_buffer_space();
+                    let sent = if room < snapshot.len() {
+                        None
+                    } else {
+                        Some(connection.send_datagram(&snapshot))
+                    };
+                    match sent {
+                        Some(Ok(())) => shared.stats.sent(snapshot.len()),
+                        Some(Err(SendDatagramError::TooLarge))
+                            if large.as_ref().is_none_or(JoinHandle::is_finished) =>
+                        {
+                            shared.stats.sent(snapshot.len());
+                            let connection = Arc::clone(&connection);
+                            large = Some(tokio::spawn(send_alone(connection, snapshot)));
                         }
-                        Err(_) => break,
+                        Some(Err(SendDatagramError::TooLarge)) | None => viewer.hold_back(),
+                        Some(Err(_)) => break,
                     }
                 }
                 if let Ok(place) = reliable.try_reserve()
@@ -238,6 +250,12 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 {
                     shared.stats.sent(board.len());
                     place.send(board);
+                }
+                if let Ok(place) = reliable.try_reserve()
+                    && let Some(status) = fresh(&mut status)
+                {
+                    shared.stats.sent(status.len());
+                    place.send(status);
                 }
             }
         }
@@ -298,14 +316,20 @@ mod tests {
     }
 
     fn start(world: State) -> SocketAddr {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (listener, settings) = both_ports();
         let address = listener.local_addr().unwrap();
-        let settings = Settings {
-            address,
-            files: None,
-        };
-        thread::spawn(move || runtime::serve(listener, Game::new(world), SIZE as u32, settings));
+        let game = Game::new(world);
+        thread::spawn(move || runtime::serve(listener, game, SIZE as u32, Some(settings)));
         address
+    }
+
+    fn both_ports() -> (TcpListener, Settings) {
+        loop {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            if let Ok(settings) = Settings::bind(listener.local_addr().unwrap(), None) {
+                return (listener, settings);
+            }
+        }
     }
 
     fn empty_world() -> State {
@@ -341,7 +365,7 @@ mod tests {
 
         async fn come(address: SocketAddr, path: &str) -> Self {
             let config = ClientConfig::builder()
-                .with_bind_default()
+                .with_bind_address("127.0.0.1:0".parse().unwrap())
                 .with_server_certificate_hashes([certificate(address).await])
                 .build();
             let endpoint = Endpoint::client(config).unwrap();
@@ -412,6 +436,7 @@ mod tests {
             match player.reliable().await {
                 Kind::Walls(fresh) => walls += fresh.chunks.len(),
                 Kind::Leaderboard(_) => board = true,
+                Kind::Status(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -492,7 +517,7 @@ mod tests {
             .map(|at| u8::from_str_radix(&hash[at..at + 2], 16).unwrap())
             .collect();
         let config = ClientConfig::builder()
-            .with_bind_default()
+            .with_bind_address("127.0.0.1:0".parse().unwrap())
             .with_server_certificate_hashes([Sha256Digest::new(bytes.try_into().unwrap())])
             .build();
         let client = Endpoint::client(config).unwrap();
@@ -507,10 +532,7 @@ mod tests {
     }
 
     fn anywhere(files: Option<Files>) -> Settings {
-        Settings {
-            address: "127.0.0.1:0".parse().unwrap(),
-            files,
-        }
+        Settings::bind("127.0.0.1:0".parse().unwrap(), files).unwrap()
     }
 
     #[tokio::test]
@@ -571,23 +593,30 @@ mod tests {
 
         spectator.drive(Direction::Right, 1..=1);
         let deadline = Instant::now() + PATIENCE;
-        let ids = loop {
+        let seen = loop {
             assert!(Instant::now() < deadline);
             let snapshot = spectator.snapshot().await;
             if snapshot.tanks.len() == 2 {
-                break [snapshot.tanks[0].id, snapshot.tanks[1].id];
+                break snapshot;
+            }
+        };
+        let ids = [seen.tanks[0].id, seen.tanks[1].id];
+        let later = loop {
+            let snapshot = first.snapshot().await;
+            if snapshot.tick > seen.tick {
+                break snapshot;
             }
         };
 
         assert!(ids.contains(&first.id) && ids.contains(&second.id));
-        assert_eq!(first.snapshot().await.tanks.len(), 2);
+        assert_eq!(later.tanks.len(), 2);
     }
 
     #[tokio::test]
     async fn other_paths_are_refused() {
         let address = start(empty_world());
         let config = ClientConfig::builder()
-            .with_bind_default()
+            .with_bind_address("127.0.0.1:0".parse().unwrap())
             .with_server_certificate_hashes([certificate(address).await])
             .build();
 

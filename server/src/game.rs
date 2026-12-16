@@ -204,6 +204,7 @@ pub struct Game {
     publisher: Publisher,
     commands: Commands,
     times: TickTimes,
+    usual_time: Duration,
 }
 
 impl Game {
@@ -212,6 +213,7 @@ impl Game {
             publisher: Publisher::new(&state),
             commands: Commands::default(),
             times: TickTimes::default(),
+            usual_time: Duration::ZERO,
             state,
         }
     }
@@ -232,13 +234,16 @@ impl Game {
 
         self.commands.advance(self.state.tick);
         step(&mut self.state, &self.commands.inputs);
-        let world = Arc::new(self.publisher.publish(&self.state, &self.commands.acks));
+        let mut world = self.publisher.publish(&self.state, &self.commands.acks);
+        world.tick_time = self.usual_time;
 
-        self.times.record(started.elapsed());
+        let elapsed = started.elapsed();
+        self.usual_time = (self.usual_time * 9 + elapsed) / 10;
+        self.times.record(elapsed);
         if self.times.is_full() {
             self.report();
         }
-        world
+        Arc::new(world)
     }
 
     fn report(&mut self) {

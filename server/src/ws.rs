@@ -12,7 +12,7 @@ use axum::{
 
 use crate::{
     READ_BUFFER,
-    runtime::{Shared, Visit},
+    runtime::{Shared, Visit, fresh},
     wire,
 };
 
@@ -41,13 +41,17 @@ async fn connection(mut socket: WebSocket, visit: Visit) {
     visit.begin().await;
     let mut worlds = shared.worlds.subscribe();
     let mut viewer = visit.viewer();
+    let mut status = visit.status();
 
     loop {
         tokio::select! {
             from_client = socket.recv() => match from_client {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if let Some(command) = wire::input(&bytes) {
-                        visit.obey(command).await;
+                    if let Some(request) = wire::request(&bytes)
+                        && let Some(answer) = visit.answer(request).await
+                        && !send(&mut socket, &shared, answer).await
+                    {
+                        break;
                     }
                 }
                 Some(Ok(_)) => {}
@@ -66,6 +70,11 @@ async fn connection(mut socket: WebSocket, visit: Visit) {
                 }
                 if let Some(board) = viewer.leaderboard(&world)
                     && !send(&mut socket, &shared, board).await
+                {
+                    break;
+                }
+                if let Some(status) = fresh(&mut status)
+                    && !send(&mut socket, &shared, status).await
                 {
                     break;
                 }

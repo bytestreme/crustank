@@ -7,7 +7,7 @@ use tungstenite::{
     Error, HandshakeError, Message, WebSocket, accept_hdr_with_config,
     handshake::{
         MidHandshake,
-        server::{ErrorResponse, Request, Response, ServerHandshake},
+        server::{ErrorResponse, Request as Upgrade, Response, ServerHandshake},
     },
     http::StatusCode,
     protocol::WebSocketConfig,
@@ -19,7 +19,7 @@ use crate::{
     game::Event,
     stats::Stats,
     view::{Viewer, World},
-    wire,
+    wire::{self, Request},
 };
 
 const MESSAGE_LIMIT: usize = 4096;
@@ -27,7 +27,7 @@ const MESSAGES_PER_READ: usize = 1024;
 
 pub struct Gone;
 
-type PathCheck = fn(&Request, Response) -> Result<Response, ErrorResponse>;
+type PathCheck = fn(&Upgrade, Response) -> Result<Response, ErrorResponse>;
 
 enum Stage<S: Read + Write> {
     Arrived(S),
@@ -81,11 +81,21 @@ impl<S: Read + Write> Client<S> {
         };
         for _ in 0..MESSAGES_PER_READ {
             match unless_blocked(socket.read())? {
-                Some(Message::Binary(bytes)) => {
-                    if let Some(command) = wire::input(&bytes) {
+                Some(Message::Binary(bytes)) => match wire::request(&bytes) {
+                    Some(Request::Command(command)) => {
                         events.push(Event::Input(self.id, command));
                     }
-                }
+                    Some(Request::Commands(commands)) => {
+                        let id = self.id;
+                        events.extend(commands.into_iter().map(|one| Event::Input(id, one)));
+                    }
+                    Some(Request::Ping(ping)) => {
+                        let pong = wire::pong(ping);
+                        shared.stats.sent(pong.len());
+                        unless_blocked(socket.write(Message::Binary(pong)))?;
+                    }
+                    None => {}
+                },
                 Some(_) => {}
                 None => return Ok(()),
             }
@@ -141,7 +151,7 @@ fn unless_blocked<T>(result: Result<T, Error>) -> Result<Option<T>, Gone> {
     }
 }
 
-fn game_path_only(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+fn game_path_only(request: &Upgrade, response: Response) -> Result<Response, ErrorResponse> {
     if request.uri().path() == "/ws" {
         return Ok(response);
     }
