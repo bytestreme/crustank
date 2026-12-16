@@ -9,12 +9,14 @@ mod epoll;
 #[cfg(target_os = "linux")]
 mod event_loop;
 mod game;
+mod runtime;
 mod stats;
 #[cfg(target_os = "linux")]
 mod uring;
 mod view;
 mod wire;
 mod ws;
+mod wt;
 
 use std::{env, net::TcpListener, process};
 
@@ -52,7 +54,7 @@ impl Transport {
 
     fn serve(self, listener: TcpListener, game: Game, field_tiles: u32) {
         match self {
-            Self::Tokio => ws::serve(listener, game, field_tiles),
+            Self::Tokio => runtime::serve(listener, game, field_tiles),
             #[cfg(target_os = "linux")]
             Self::Epoll => event_loop::serve(listener, game, field_tiles, epoll::run),
             #[cfg(target_os = "linux")]

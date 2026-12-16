@@ -43,12 +43,8 @@ impl Feed {
                 let passed = delta.tick.saturating_sub(self.sight.tick) as i32;
                 self.sight.tick = delta.tick;
                 for tank in delta.tanks {
-                    let spot = Spot {
-                        x: tank.x as i32,
-                        y: tank.y as i32,
-                        direction: direction(tank.direction()),
-                    };
-                    self.sight.place(tank.id, spot);
+                    self.sight
+                        .place(tank.id, spot(tank.x, tank.y, tank.direction()));
                 }
                 for id in delta.gone_tanks {
                     self.sight.forget(id);
@@ -63,24 +59,55 @@ impl Feed {
                     self.bullets.remove(&id);
                 }
                 for bullet in delta.bullets {
-                    let spot = Spot {
-                        x: bullet.x as i32,
-                        y: bullet.y as i32,
-                        direction: direction(bullet.direction()),
-                    };
-                    self.bullets.insert(bullet.id, spot);
+                    self.bullets
+                        .insert(bullet.id, spot(bullet.x, bullet.y, bullet.direction()));
                 }
-                self.sight.bullets = self.bullets.values().copied().collect();
-                if self.sight.own().is_none() {
-                    self.ready_at = 0;
+                self.settle();
+            }
+            Some(Kind::Snapshot(snapshot)) => {
+                if snapshot.tick <= self.sight.tick {
+                    return;
                 }
-                self.sight.reload = self.ready_at.saturating_sub(delta.tick);
+                self.sight.tick = snapshot.tick;
+                let gone: Vec<u32> = self
+                    .sight
+                    .tanks
+                    .keys()
+                    .copied()
+                    .filter(|&id| snapshot.tanks.iter().all(|tank| tank.id != id))
+                    .collect();
+                for id in gone {
+                    self.sight.forget(id);
+                }
+                for tank in &snapshot.tanks {
+                    self.sight
+                        .place(tank.id, spot(tank.x, tank.y, tank.direction()));
+                }
+                self.bullets = snapshot
+                    .bullets
+                    .iter()
+                    .map(|bullet| (bullet.id, spot(bullet.x, bullet.y, bullet.direction())))
+                    .collect();
+                self.settle();
+            }
+            Some(Kind::Walls(walls)) => {
+                for chunk in walls.chunks {
+                    self.unpack(&chunk);
+                }
             }
             Some(Kind::Leaderboard(board)) => {
                 self.score = board.own.map_or(self.score, |place| place.score);
             }
             None => {}
         }
+    }
+
+    fn settle(&mut self) {
+        self.sight.bullets = self.bullets.values().copied().collect();
+        if self.sight.own().is_none() {
+            self.ready_at = 0;
+        }
+        self.sight.reload = self.ready_at.saturating_sub(self.sight.tick);
     }
 
     fn unpack(&mut self, chunk: &Chunk) {
@@ -105,6 +132,14 @@ impl Feed {
     }
 }
 
+fn spot(x: u32, y: u32, way: protocol::Direction) -> Spot {
+    Spot {
+        x: x as i32,
+        y: y as i32,
+        direction: direction(way),
+    }
+}
+
 pub fn direction(direction: protocol::Direction) -> Direction {
     match direction {
         protocol::Direction::Up => Direction::Up,
@@ -125,7 +160,7 @@ pub fn wire_direction(direction: Direction) -> protocol::Direction {
 
 #[cfg(test)]
 mod tests {
-    use crustank_protocol::{Bullet, Delta, Place, Tank, Welcome};
+    use crustank_protocol::{Bullet, Delta, Place, Snapshot, Tank, Walls, Welcome};
 
     use super::*;
 
@@ -180,6 +215,81 @@ mod tests {
         assert_eq!(seen, Some(expected));
         assert_eq!(feed.sight.own(), None);
         assert_eq!(feed.sight.tick, 3);
+    }
+
+    fn snapshot(tick: u32, tanks: &[(u32, u32)], bullets: &[u32]) -> ServerMessage {
+        let direction = protocol::Direction::Left as i32;
+        message(Kind::Snapshot(Snapshot {
+            tick,
+            tanks: tanks
+                .iter()
+                .map(|&(id, x)| Tank {
+                    id,
+                    x,
+                    y: 8,
+                    direction,
+                })
+                .collect(),
+            bullets: bullets
+                .iter()
+                .map(|&id| Bullet {
+                    id,
+                    x: 100,
+                    y: 60,
+                    direction,
+                })
+                .collect(),
+            ack: 0,
+        }))
+    }
+
+    #[test]
+    fn snapshot_replaces_everything_seen_before() {
+        let mut feed = welcomed();
+        feed.apply(snapshot(10, &[(5, 40), (6, 80)], &[1, 2]));
+
+        feed.apply(snapshot(12, &[(5, 38)], &[2]));
+
+        assert_eq!(feed.sight.own().unwrap().x, 38);
+        assert_eq!(feed.sight.tanks.len(), 1);
+        assert_eq!(feed.sight.bullets.len(), 1);
+    }
+
+    #[test]
+    fn late_snapshot_is_ignored() {
+        let mut feed = welcomed();
+        feed.apply(snapshot(12, &[(5, 38)], &[]));
+
+        feed.apply(snapshot(11, &[(5, 40)], &[]));
+
+        assert_eq!(feed.sight.own().unwrap().x, 38);
+        assert_eq!(feed.sight.tick, 12);
+    }
+
+    #[test]
+    fn standing_enemy_stays_idle_through_snapshots() {
+        let mut feed = welcomed();
+        feed.apply(snapshot(10, &[(5, 40), (6, 80)], &[]));
+
+        feed.apply(snapshot(40, &[(5, 38), (6, 80)], &[]));
+
+        assert_eq!(feed.sight.idle(6), 30);
+        assert_eq!(feed.sight.idle(5), 0);
+    }
+
+    #[test]
+    fn walls_come_apart_from_snapshots() {
+        let mut feed = welcomed();
+
+        feed.apply(message(Kind::Walls(Walls {
+            chunks: vec![Chunk {
+                index: 0,
+                tiles: vec![0b0110; 64],
+            }],
+        })));
+
+        assert_eq!(feed.sight.map.tiles[0], Tile::Concrete);
+        assert_eq!(feed.sight.map.tiles[1], Tile::Brick);
     }
 
     #[test]

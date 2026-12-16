@@ -48,6 +48,17 @@ message Delta {
   uint32 ack = 10;
 }
 
+message Snapshot {
+  uint32 tick = 1;
+  repeated Tank tanks = 2;
+  repeated Bullet bullets = 3;
+  uint32 ack = 4;
+}
+
+message Walls {
+  repeated Chunk chunks = 1;
+}
+
 message Place {
   uint32 place = 1;
   uint32 id = 2;
@@ -67,9 +78,14 @@ message Input {
   uint32 seen_tick = 4;
 }
 
+message Inputs {
+  repeated Input inputs = 1;
+}
+
 message ClientMessage {
   oneof kind {
     Input input = 1;
+    Inputs inputs = 2;
   }
 }
 
@@ -80,5 +96,7 @@ message ServerMessage {
     Welcome welcome = 1;
     Delta delta = 4;
     Leaderboard leaderboard = 6;
+    Snapshot snapshot = 7;
+    Walls walls = 8;
   }
 }
