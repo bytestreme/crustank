@@ -172,6 +172,25 @@ The network looks at 265 numbers: its own tank, the four nearest enemies and how
 
 It trained in fields of 2 to 16 tanks against scripted bots and its own past versions, with control delays like those in the real game. In the game it runs inside the Rust bot through [tract](https://github.com/sonos/tract), without Python.
 
+### How it learns
+
+![The same battle played by networks of different ages](docs/ages.gif)
+
+Six snapshots of one training run play the same battle on the same map. The yellow tank is the network. The red one is the hunter, the green ones drive at random. The hunter and the random bots never change; only the network does.
+
+| Trained for | Kills | Deaths |
+| --- | --- | --- |
+| nothing | 2.5 | 3.8 |
+| 500 thousand decisions | 3.9 | 4.2 |
+| 1 million | 4.4 | 4.4 |
+| 2 million | 5.2 | 4.2 |
+| 8 million | 6.1 | 2.6 |
+| 40 million | 7.6 | 1.6 |
+
+These are averages of 64 battles, 20 seconds each, and the picture shows the battle closest to them. First the network learns to shoot at what it sees, and only later to stay alive. The network in the game trained three times longer.
+
+### How it plays
+
 A live match through the server: 30 networks and 30 hunters in one world, everyone against everyone, 92 seconds.
 
 | | Kills | Deaths | Kills per death |
@@ -194,7 +213,7 @@ You need [uv](https://docs.astral.sh/uv/). The Python packages take about 800 MB
 
 ```bash
 uv venv --python 3.13 .venv
-uv pip install --python .venv/bin/python maturin gymnasium numpy torch onnx onnxruntime onnxscript
+uv pip install --python .venv/bin/python maturin gymnasium numpy torch onnx onnxruntime onnxscript pillow
 ./gym/build.sh
 ```
 
@@ -209,6 +228,13 @@ cargo run --release -p crustank-bots -- 5 bots/nets/mine.onnx
 On the laptop above, five million decisions take a minute and a half, and the result is already about even with the hunter.
 
 `gym/matches.py mine` plays a saved network against the scripted bots. `gym/tournament.py` rates several networks against each other.
+
+Training keeps snapshots along the way, more often at the start. The picture above comes from a longer run, about a quarter of an hour:
+
+```bash
+.venv/bin/python gym/train.py ages --millions 40 --death 0.5
+.venv/bin/python gym/ages.py ages
+```
 
 ## Layout
 
@@ -234,7 +260,7 @@ The training module needs the Python setup above:
 
 ```bash
 cargo test --workspace
-for test in ppo rivals tournament; do .venv/bin/python gym/test_$test.py; done
+for test in ppo rivals tournament ages; do .venv/bin/python gym/test_$test.py; done
 ```
 
 ## Not done yet

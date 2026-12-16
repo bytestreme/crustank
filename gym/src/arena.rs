@@ -1,5 +1,5 @@
 use crustank_core::{
-    Area, BULLET_SIZE, Input, Inputs, Rng, State, TANK_SIZE, TICK_RATE, VIEW_TILES, step,
+    Area, BULLET_SIZE, Input, Inputs, Rng, State, TANK_SIZE, TICK_RATE, Tile, VIEW_TILES, step,
 };
 use crustank_pilot::{
     DECISION_TICKS, Decision,
@@ -100,6 +100,36 @@ pub struct Report {
     pub steered: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Frame {
+    pub tiles: Vec<u8>,
+    pub tanks: Vec<[i32; 4]>,
+    pub bullets: Vec<[i32; 2]>,
+}
+
+impl Frame {
+    fn of(state: &State) -> Self {
+        let code = |tile: &Tile| match tile {
+            Tile::Empty => 0,
+            Tile::Brick => 1,
+            Tile::Concrete => 2,
+        };
+        Self {
+            tiles: state.map.tiles.iter().map(code).collect(),
+            tanks: state
+                .tanks
+                .iter()
+                .map(|tank| [tank.id as i32 - 1, tank.x, tank.y, tank.direction as i32])
+                .collect(),
+            bullets: state
+                .bullets
+                .iter()
+                .map(|bullet| [bullet.x, bullet.y])
+                .collect(),
+        }
+    }
+}
+
 pub struct Plan {
     pub size: i32,
     pub roles: Vec<Role>,
@@ -117,6 +147,8 @@ struct Arena {
     first: usize,
     outside: Vec<usize>,
     seen: Vec<Option<Observation>>,
+    is_filmed: bool,
+    film: Vec<Frame>,
 }
 
 impl Arena {
@@ -136,6 +168,8 @@ impl Arena {
             first,
             outside,
             seen: Vec::new(),
+            is_filmed: false,
+            film: Vec::new(),
         };
         arena.restart();
         arena
@@ -219,6 +253,7 @@ impl Arena {
     }
 
     fn step(&mut self, actions: &[u8]) -> Vec<Report> {
+        self.film.clear();
         let mut reports = Vec::with_capacity(self.outside.len());
         let mut facing = Vec::with_capacity(self.outside.len());
         for ((&seat, seen), &action) in self.outside.iter().zip(&self.seen).zip(actions) {
@@ -274,6 +309,9 @@ impl Arena {
         step(&mut self.state, &inputs);
         self.age += 1;
         self.look();
+        if self.is_filmed {
+            self.film.push(Frame::of(&self.state));
+        }
 
         for (index, seat) in self.seats.iter_mut().enumerate() {
             let kills = self.state.scores[&seat.sight.me] - scores[&seat.sight.me];
@@ -342,6 +380,16 @@ impl Arenas {
             .for_each(Arena::restart);
     }
 
+    pub fn start_film(&mut self) {
+        for arena in &mut self.0 {
+            arena.is_filmed = true;
+        }
+    }
+
+    pub fn film(&self) -> impl Iterator<Item = &[Frame]> {
+        self.0.iter().map(|arena| arena.film.as_slice())
+    }
+
     pub fn totals(&self) -> Vec<[u32; 2]> {
         self.0
             .iter()
@@ -397,6 +445,26 @@ mod tests {
         assert!(last[1].reward < -0.7, "{last:?}");
         assert_eq!((arena.seats[0].kills, arena.seats[0].deaths), (1, 0));
         assert_eq!((arena.seats[1].kills, arena.seats[1].deaths), (0, 1));
+    }
+
+    #[test]
+    fn film_keeps_every_tick_of_the_last_step() {
+        let cast = plan(32, &[Role::Outside, Role::Still]);
+        let mut arenas = Arenas::new(vec![cast], 1, 1.0);
+
+        arenas.step(&[RIGHT]);
+        assert!(arenas.film().all(<[Frame]>::is_empty));
+
+        arenas.start_film();
+        arenas.step(&[RIGHT]);
+        arenas.step(&[RIGHT]);
+
+        let film = arenas.film().next().unwrap();
+        assert_eq!(film.len(), DECISION_TICKS as usize);
+        let last = film.last().unwrap();
+        assert_eq!(*last, Frame::of(&arenas.0[0].state));
+        assert_eq!(last.tiles.len(), 32 * 32);
+        assert_eq!(last.tanks.len(), 2);
     }
 
     #[test]

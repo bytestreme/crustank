@@ -14,6 +14,7 @@ NETS = Path(__file__).parent / "nets"
 STEPS = 128
 REPORT_EVERY = 10
 CHECKPOINTS = 10
+EARLY = (0.5, 1, 2)
 SLOTS = 6
 SCRIPTED = ("still", "wanderer", "hunter")
 CROWDS = [
@@ -113,9 +114,11 @@ def train(net, name, millions, rate, death, seed):
     env = ArenaEnv(CROWDS, seed, rivals, death)
     collector = Collector(env)
     optimizer = torch.optim.Adam(net.parameters(), lr=rate, eps=1e-5)
-    rounds = max(1, round(millions * 1e6 / (env.num_envs * STEPS)))
+    each = env.num_envs * STEPS
+    rounds = max(1, round(millions * 1e6 / each))
     checkpoint = max(1, rounds // CHECKPOINTS)
-    NETS.mkdir(exist_ok=True)
+    early = {max(1, round(million * 1e6 / each)) for million in EARLY}
+    save(net, f"{name}/{0:05.1f}")
 
     with open(NETS / f"{name}.csv", "w", newline="") as file:
         log = None
@@ -125,8 +128,8 @@ def train(net, name, millions, rate, death, seed):
                 group["lr"] = rate * (1 - (round_number - 1) / rounds)
             rivals.draw()
             report = update(net, optimizer, collector.collect(net, settings), settings)
-            decisions = round_number * env.num_envs * STEPS
-            if round_number % checkpoint == 0:
+            decisions = round_number * each
+            if round_number % checkpoint == 0 or round_number in early:
                 save(net, f"{name}/{decisions / 1e6:05.1f}")
             if round_number % REPORT_EVERY and round_number != rounds:
                 continue
