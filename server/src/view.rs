@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use bytes::Bytes;
 use crustank_core::{Area, BULLET_SIZE, Bullet, Crowd, Grid, TANK_SIZE, TILE, Tile};
 use crustank_protocol::{self as protocol, Place};
 
@@ -101,6 +102,35 @@ fn chunks_in(area: Area, size: i32) -> Vec<usize> {
         }
     }
     chunks
+}
+
+pub struct Viewer {
+    id: u32,
+    known: Known,
+    sent_ranking: Option<u64>,
+}
+
+impl Viewer {
+    pub fn new(id: u32) -> Self {
+        Self {
+            id,
+            known: Known::default(),
+            sent_ranking: None,
+        }
+    }
+
+    pub fn delta(&mut self, world: &World) -> Option<Bytes> {
+        self.known.delta(world, self.id).map(wire::delta)
+    }
+
+    pub fn leaderboard(&mut self, world: &World) -> Option<Bytes> {
+        let ranking = &world.ranking;
+        if self.sent_ranking == Some(ranking.version) || !ranking.places.contains_key(&self.id) {
+            return None;
+        }
+        self.sent_ranking = Some(ranking.version);
+        Some(wire::leaderboard(ranking, self.id))
+    }
 }
 
 #[derive(Default)]

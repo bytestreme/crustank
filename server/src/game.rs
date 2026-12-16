@@ -4,18 +4,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
-use tokio::{
-    sync::{mpsc, watch},
-    time::interval,
-};
-
 use crate::view::{Ranking, World, changed_chunks, chunks_per_side};
+use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
+
+pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
 
 const QUEUE_LIMIT: usize = 4;
 const REPORT_TICKS: usize = 5 * TICK_RATE as usize;
 const RANKING_TICKS: u64 = TICK_RATE;
-const EVENT_BATCH: usize = 1024;
 
 pub enum Event {
     Join(u32),
@@ -164,59 +160,59 @@ fn rewind(tick: u64, seen_tick: u32) -> u32 {
     ticks_ago.min(MAX_REWIND as u64) as u32
 }
 
-pub async fn run(
-    mut state: State,
-    mut events: mpsc::Receiver<Event>,
-    worlds: watch::Sender<Arc<World>>,
-) {
-    let mut publisher = Publisher::new(&state);
-    let mut commands = Commands::default();
-    let mut times = TickTimes::default();
-    let budget = Duration::from_micros(1_000_000 / TICK_RATE);
-    let mut ticker = interval(budget);
-    let mut batch = Vec::with_capacity(EVENT_BATCH);
+pub struct Game {
+    state: State,
+    publisher: Publisher,
+    commands: Commands,
+    times: TickTimes,
+}
 
-    loop {
-        tokio::select! {
-            biased;
-            _ = ticker.tick() => {}
-            count = events.recv_many(&mut batch, EVENT_BATCH) => {
-                if count == 0 {
-                    break;
-                }
-                for event in batch.drain(..) {
-                    match event {
-                        Event::Join(id) => state.add_tank(id),
-                        Event::Leave(id) => {
-                            state.remove_tank(id);
-                            commands.forget(id);
-                        }
-                        Event::Input(id, command) => commands.push(id, command),
-                    }
-                }
-                continue;
-            }
+impl Game {
+    pub fn new(state: State) -> Self {
+        Self {
+            publisher: Publisher::new(&state),
+            commands: Commands::default(),
+            times: TickTimes::default(),
+            state,
         }
+    }
+
+    pub fn apply(&mut self, event: Event) {
+        match event {
+            Event::Join(id) => self.state.add_tank(id),
+            Event::Leave(id) => {
+                self.state.remove_tank(id);
+                self.commands.forget(id);
+            }
+            Event::Input(id, command) => self.commands.push(id, command),
+        }
+    }
+
+    pub fn tick(&mut self) -> Arc<World> {
         let started = Instant::now();
 
-        commands.advance(state.tick);
-        step(&mut state, &commands.inputs);
+        self.commands.advance(self.state.tick);
+        step(&mut self.state, &self.commands.inputs);
+        let world = Arc::new(self.publisher.publish(&self.state, &self.commands.acks));
 
-        worlds.send_replace(Arc::new(publisher.publish(&state, &commands.acks)));
-
-        times.record(started.elapsed());
-        if times.is_full() {
-            let summary = times.summarize(budget);
-            println!(
-                "tick: {} tanks, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
-                state.tanks.len(),
-                millis(summary.median),
-                millis(summary.p99),
-                millis(summary.max),
-                millis(budget),
-                summary.late,
-            );
+        self.times.record(started.elapsed());
+        if self.times.is_full() {
+            self.report();
         }
+        world
+    }
+
+    fn report(&mut self) {
+        let summary = self.times.summarize(TICK);
+        println!(
+            "tick: {} tanks, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
+            self.state.tanks.len(),
+            millis(summary.median),
+            millis(summary.p99),
+            millis(summary.max),
+            millis(TICK),
+            summary.late,
+        );
     }
 }
 
@@ -372,22 +368,20 @@ mod tests {
         assert_eq!(world.ranking.places[&5].place, 1);
     }
 
-    #[tokio::test]
-    async fn crowd_of_senders_is_not_held_until_the_next_tick() {
-        let (events, inbox) = mpsc::channel(8);
-        let (worlds, mut published) = watch::channel(Arc::new(World::default()));
-        let state = State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]);
-        tokio::spawn(run(state, inbox, worlds));
-        published.changed().await.unwrap();
+    #[test]
+    fn player_appears_moves_and_leaves() {
+        let mut game = Game::new(State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]));
 
-        let before = published.borrow_and_update().tick;
-        for sequence in 1..=10_000 {
-            let event = Event::Input(1, command(sequence, Direction::Right));
-            assert!(events.send(event).await.is_ok());
-        }
-        let ticks = published.borrow_and_update().tick - before;
+        game.apply(Event::Join(1));
+        let before = game.tick();
+        game.apply(Event::Input(1, command(7, Direction::Right)));
+        let after = game.tick();
+        game.apply(Event::Leave(1));
+        let empty = game.tick();
 
-        assert!(ticks < 100, "{ticks} ticks passed");
+        assert!(after.crowd.tanks[0].x > before.crowd.tanks[0].x);
+        assert_eq!(after.acks[&1], 7);
+        assert!(empty.crowd.tanks.is_empty());
     }
 
     fn times(millis: impl IntoIterator<Item = u64>) -> TickTimes {
