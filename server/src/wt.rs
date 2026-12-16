@@ -2,13 +2,18 @@ use std::{
     error::Error,
     io,
     net::{SocketAddr, UdpSocket},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
 
 use axum::body::Bytes;
 use socket2::SockRef;
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::{Instant, interval_at},
+};
 use wtransport::{
     Connection, Endpoint, Identity, SendStream, ServerConfig,
     config::QuicTransportConfig,
@@ -25,39 +30,124 @@ const WAITING_DATAGRAMS: usize = 8 * 1024;
 const WAITING_MESSAGES: usize = 4;
 const KEEP_ALIVE: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(10);
+const OWN_RENEWAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const FILES_RENEWAL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub address: SocketAddr,
+    pub files: Option<Files>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Files {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trust {
+    ByHash(String),
+    ByAuthority,
+}
 
 pub struct Door {
-    pub certificate: String,
     endpoint: Endpoint<Server>,
+    files: Option<Files>,
+    fingerprint: String,
+    trust: watch::Sender<Trust>,
 }
 
 impl Door {
-    pub fn open(address: SocketAddr) -> Result<Self, Box<dyn Error>> {
-        let identity = Identity::self_signed(NAMES)?;
-        let hash = identity.certificate_chain().as_slice()[0].hash();
-        let certificate = hash.as_ref().iter().map(|byte| format!("{byte:02x}"));
-
-        let mut transport = QuicTransportConfig::default();
-        transport
-            .datagram_send_buffer_size(WAITING_DATAGRAMS)
-            .keep_alive_interval(Some(KEEP_ALIVE))
-            .max_idle_timeout(Some(SILENCE.try_into()?));
+    pub async fn open(settings: Settings) -> Result<Self, Box<dyn Error>> {
+        let identity = identity(settings.files.as_ref()).await?;
+        let fingerprint = fingerprint(&identity);
         let config = ServerConfig::builder()
-            .with_bind_socket(roomy_socket(address)?)
-            .with_custom_transport(identity.clone_identity(), transport)
+            .with_bind_socket(roomy_socket(settings.address)?)
+            .with_custom_transport(identity, transport()?)
             .build();
+        let trust = match settings.files {
+            Some(_) => Trust::ByAuthority,
+            None => Trust::ByHash(fingerprint.clone()),
+        };
         Ok(Self {
-            certificate: certificate.collect(),
             endpoint: Endpoint::server(config)?,
+            files: settings.files,
+            fingerprint,
+            trust: watch::Sender::new(trust),
         })
     }
 
-    pub async fn accept(self, shared: Arc<Shared>) {
+    pub fn trust(&self) -> watch::Receiver<Trust> {
+        self.trust.subscribe()
+    }
+
+    pub async fn accept(mut self, shared: Arc<Shared>) {
+        let first = Instant::now() + self.renewal();
+        let mut renewal = interval_at(first, self.renewal());
         loop {
-            let session = self.endpoint.accept().await;
-            tokio::spawn(greet(session, Arc::clone(&shared)));
+            tokio::select! {
+                session = self.endpoint.accept() => {
+                    tokio::spawn(greet(session, Arc::clone(&shared)));
+                }
+                _ = renewal.tick() => {
+                    if let Err(error) = self.renew().await {
+                        eprintln!("the WebTransport certificate stays old: {error}");
+                    }
+                }
+            }
         }
     }
+
+    fn renewal(&self) -> Duration {
+        match self.files {
+            Some(_) => FILES_RENEWAL,
+            None => OWN_RENEWAL,
+        }
+    }
+
+    async fn renew(&mut self) -> Result<(), Box<dyn Error>> {
+        let identity = identity(self.files.as_ref()).await?;
+        let fingerprint = fingerprint(&identity);
+        if fingerprint == self.fingerprint {
+            return Ok(());
+        }
+        let config = ServerConfig::builder()
+            .with_bind_default(0)
+            .with_custom_transport(identity, transport()?)
+            .build();
+        self.endpoint.reload_config(config, false)?;
+        if self.files.is_none() {
+            self.trust.send_replace(Trust::ByHash(fingerprint.clone()));
+        }
+        self.fingerprint = fingerprint;
+        println!("the WebTransport certificate is renewed");
+        Ok(())
+    }
+}
+
+async fn identity(files: Option<&Files>) -> Result<Identity, Box<dyn Error>> {
+    Ok(match files {
+        Some(files) => Identity::load_pemfiles(&files.certificate, &files.key).await?,
+        None => Identity::self_signed(NAMES)?,
+    })
+}
+
+fn fingerprint(identity: &Identity) -> String {
+    let hash = identity.certificate_chain().as_slice()[0].hash();
+    hash.as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn transport() -> Result<QuicTransportConfig, Box<dyn Error>> {
+    let mut transport = QuicTransportConfig::default();
+    transport
+        .datagram_send_buffer_size(WAITING_DATAGRAMS)
+        .keep_alive_interval(Some(KEEP_ALIVE))
+        .max_idle_timeout(Some(SILENCE.try_into()?));
+    Ok(transport)
 }
 
 fn roomy_socket(address: SocketAddr) -> io::Result<UdpSocket> {
@@ -182,7 +272,7 @@ mod tests {
         server_message::Kind,
     };
     use prost::Message as _;
-    use tokio::time::{Instant, timeout};
+    use tokio::time::timeout;
     use wtransport::{
         ClientConfig, RecvStream, endpoint::endpoint_side::Client, tls::Sha256Digest,
     };
@@ -203,7 +293,11 @@ mod tests {
     fn start(world: State) -> SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || runtime::serve(listener, Game::new(world), SIZE as u32));
+        let settings = Settings {
+            address,
+            files: None,
+        };
+        thread::spawn(move || runtime::serve(listener, Game::new(world), SIZE as u32, settings));
         address
     }
 
@@ -379,6 +473,81 @@ mod tests {
         while sees(&first.snapshot().await) {
             assert!(Instant::now() < deadline);
         }
+    }
+
+    async fn can_connect(door: &Door, hash: &str) -> bool {
+        let bytes: Vec<u8> = (0..hash.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hash[at..at + 2], 16).unwrap())
+            .collect();
+        let config = ClientConfig::builder()
+            .with_bind_default()
+            .with_server_certificate_hashes([Sha256Digest::new(bytes.try_into().unwrap())])
+            .build();
+        let client = Endpoint::client(config).unwrap();
+        let address = door.endpoint.local_addr().unwrap();
+        let welcomes = async {
+            let request = door.endpoint.accept().await.await.ok()?;
+            request.accept().await.ok()
+        };
+        let connects = client.connect(format!("https://{address}/wt"));
+        let (_, connected) = tokio::join!(welcomes, connects);
+        connected.is_ok()
+    }
+
+    fn anywhere(files: Option<Files>) -> Settings {
+        Settings {
+            address: "127.0.0.1:0".parse().unwrap(),
+            files,
+        }
+    }
+
+    #[tokio::test]
+    async fn own_certificate_is_replaced_without_a_restart() {
+        let mut door = Door::open(anywhere(None)).await.unwrap();
+        let trust = door.trust();
+        let old = door.fingerprint.clone();
+        assert!(can_connect(&door, &old).await);
+
+        door.renew().await.unwrap();
+
+        let new = door.fingerprint.clone();
+        assert_ne!(new, old);
+        assert_eq!(*trust.borrow(), Trust::ByHash(new.clone()));
+        assert!(can_connect(&door, &new).await);
+        assert!(!can_connect(&door, &old).await);
+    }
+
+    #[tokio::test]
+    async fn certificate_from_files_is_taken_again_when_it_changes() {
+        let folder = std::env::temp_dir().join(format!("crustank-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = Files {
+            certificate: folder.join("certificate.pem"),
+            key: folder.join("key.pem"),
+        };
+        let put = async |identity: &Identity| {
+            let chain = identity.certificate_chain();
+            chain.store_pemfile(&files.certificate).await.unwrap();
+            let key = identity.private_key();
+            key.store_secret_pemfile(&files.key).await.unwrap();
+        };
+        let (first, second) = (
+            Identity::self_signed(NAMES).unwrap(),
+            Identity::self_signed(NAMES).unwrap(),
+        );
+        put(&first).await;
+        let mut door = Door::open(anywhere(Some(files.clone()))).await.unwrap();
+        assert_eq!(*door.trust().borrow(), Trust::ByAuthority);
+        assert!(can_connect(&door, &fingerprint(&first)).await);
+
+        door.renew().await.unwrap();
+        assert_eq!(door.fingerprint, fingerprint(&first));
+        put(&second).await;
+        door.renew().await.unwrap();
+
+        assert!(can_connect(&door, &fingerprint(&second)).await);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[tokio::test]

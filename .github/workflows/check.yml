@@ -37,6 +37,12 @@ jobs:
           tool: wasm-bindgen@0.2.130
       - run: ./wasm/build.sh
       - run: node --check client/main.js
+      - run: tar -czhf crustank-page.tar.gz --transform 's/^client/page/' client
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: crustank-page
+          path: crustank-page.tar.gz
 
   programs:
     runs-on: ubuntu-24.04
@@ -71,7 +77,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: crustank-linux-x64
+          merge-multiple: true
       - run: gh release view latest || gh release create latest --prerelease --title "Latest build" --notes "-"
-      - run: gh release upload latest crustank-linux-x64.tar.gz --clobber
-      - run: gh release edit latest --notes "Programs for Linux x64, built from $GITHUB_SHA."
+      - run: gh release upload latest crustank-linux-x64.tar.gz crustank-page.tar.gz --clobber
+      - run: gh release edit latest --notes "The page and the programs for Linux x64, built from $GITHUB_SHA."

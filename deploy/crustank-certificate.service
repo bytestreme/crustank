@@ -1,0 +1,7 @@
+[Unit]
+Description=Hand the certificate of Caddy over to the Crustank server
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/crustank.env
+ExecStart=/opt/crustank/certificate.sh

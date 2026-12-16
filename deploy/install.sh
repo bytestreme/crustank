@@ -1,23 +1,27 @@
 #!/bin/bash
 set -euo pipefail
 
-PROGRAMS=${PROGRAMS:-https://github.com/bytestreme/crustank/releases/download/latest/crustank-linux-x64.tar.gz}
+RELEASE=${RELEASE:-https://github.com/bytestreme/crustank/releases/download/latest}
 HERE=$(dirname "$(realpath "$0")")
 [ "$(id -u)" = 0 ] || { echo "run me as root"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
 
-id crustank > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin crustank
+INTERFACE=$(ip route show default | awk '{print $5; exit}')
+ADDRESS=$(ip route get 1.1.1.1 | grep -o 'src [0-9.]*' | cut -d' ' -f2)
 
 if [ ! -f /etc/crustank.env ]; then
   cat > /etc/crustank.env <<SETTINGS
-HOST=0.0.0.0
-PORT=3000
+DOMAIN=${DOMAIN:-${ADDRESS//./-}.sslip.io}
 WORLD=64
 BOTS=6
 LIMIT=1000
-INTERFACE=$(ip route show default | awk '{print $5; exit}')
 SETTINGS
+elif [ -n "${DOMAIN:-}" ]; then
+  sed -i "s/^DOMAIN=.*/DOMAIN=$DOMAIN/" /etc/crustank.env
 fi
 . /etc/crustank.env
+
+id crustank > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin crustank
 
 cat > /etc/sysctl.d/90-crustank.conf <<LIMITS
 net.core.rmem_max = 4194304
@@ -26,21 +30,44 @@ LIMITS
 sysctl --quiet --system
 
 ufw allow OpenSSH > /dev/null
-ufw allow "$PORT" > /dev/null
+ufw allow 80/tcp > /dev/null
+ufw allow 443 > /dev/null
 ufw --force enable > /dev/null
 
 FRESH=$(mktemp -d)
 trap 'rm -rf "$FRESH"' EXIT
-case $PROGRAMS in
-  http*) curl --fail --silent --show-error --location "$PROGRAMS" | tar -xz -C "$FRESH" ;;
-  *) tar -xzf "$PROGRAMS" -C "$FRESH" ;;
-esac
+for part in crustank-linux-x64 crustank-page; do
+  curl --fail --silent --show-error --location "$RELEASE/$part.tar.gz" | tar -xz -C "$FRESH"
+done
 mkdir -p /opt/crustank
-install -m 755 "$FRESH"/crustank-{server,bots,shield} /opt/crustank/
+install -m 755 "$FRESH"/crustank-{server,bots,shield} "$HERE/certificate.sh" /opt/crustank/
+rm -rf /opt/crustank/page
+cp -r "$FRESH/page" /opt/crustank/page
+chmod -R a+rX /opt/crustank
 
-install -m 644 "$HERE"/crustank-{server,bots,shield}.service /etc/systemd/system/
+command -v caddy > /dev/null || { apt-get update -q; apt-get install -y -q caddy; } > /dev/null
+install -m 644 "$HERE/Caddyfile" /etc/caddy/Caddyfile
+mkdir -p /etc/systemd/system/caddy.service.d
+printf '[Service]\nEnvironment=DOMAIN=%s\n' "$DOMAIN" > /etc/systemd/system/caddy.service.d/crustank.conf
+for unit in crustank-{server,bots,shield,certificate}.service crustank-certificate.timer; do
+  sed "s/@INTERFACE@/$INTERFACE/" "$HERE/$unit" > "/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
+systemctl enable --quiet caddy
+systemctl restart caddy
+
+echo "waiting for the certificate of $DOMAIN"
+for _ in $(seq 60); do
+  systemctl start crustank-certificate.service 2> /dev/null && break
+  sleep 2
+done
+[ -f /etc/crustank/certificate.pem ] || { echo "no certificate, see: journalctl -u caddy"; exit 1; }
+
+systemctl enable --quiet --now crustank-certificate.timer
 systemctl enable --quiet crustank-server crustank-bots crustank-shield
 systemctl restart crustank-shield crustank-server
 sleep 5
-systemctl --no-pager --lines 0 status crustank-server crustank-bots crustank-shield | grep -E "●|Active"
+for unit in caddy crustank-server crustank-bots crustank-shield; do
+  echo "$unit: $(systemctl is-active $unit)"
+done
+echo "https://$DOMAIN"

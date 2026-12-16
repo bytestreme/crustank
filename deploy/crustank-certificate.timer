@@ -1,0 +1,10 @@
+[Unit]
+Description=Hand a renewed certificate over to the Crustank server
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
