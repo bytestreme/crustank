@@ -5,7 +5,8 @@ After=network-online.target
 
 [Service]
 EnvironmentFile=/etc/crustank.env
-Environment=PORT=443
+Environment=PORT=443 STATE=/run/crustank-shield/state
+RuntimeDirectory=crustank-shield
 ExecStart=/opt/crustank/crustank-shield @INTERFACE@
 Restart=always
 RestartSec=5

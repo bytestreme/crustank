@@ -22,7 +22,7 @@ use wtransport::{
 };
 
 use crate::{
-    runtime::{Shared, Visit},
+    runtime::{Shared, Visit, fresh},
     wire,
 };
 
@@ -196,6 +196,7 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
     let connection = Arc::new(connection);
     let mut worlds = shared.worlds.subscribe();
     let mut viewer = visit.viewer();
+    let mut status = visit.status();
     let mut large: Option<JoinHandle<()>> = None;
 
     loop {
@@ -204,8 +205,10 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 let Ok(datagram) = datagram else {
                     break;
                 };
-                for command in wire::inputs(&datagram) {
-                    visit.obey(command).await;
+                if let Some(request) = wire::request(&datagram)
+                    && let Some(answer) = visit.answer(request).await
+                {
+                    let _ = connection.send_datagram(&answer);
                 }
             }
             changed = worlds.changed() => {
@@ -215,16 +218,23 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 let world = Arc::clone(&worlds.borrow_and_update());
 
                 if let Some(snapshot) = viewer.snapshot(&world) {
-                    shared.stats.sent(snapshot.len());
-                    match connection.send_datagram(&snapshot) {
-                        Ok(()) => {}
-                        Err(SendDatagramError::TooLarge) => {
-                            if large.as_ref().is_none_or(JoinHandle::is_finished) {
-                                let connection = Arc::clone(&connection);
-                                large = Some(tokio::spawn(send_alone(connection, snapshot)));
-                            }
+                    let room = connection.quic_connection().datagram_send_buffer_space();
+                    let sent = if room < snapshot.len() {
+                        None
+                    } else {
+                        Some(connection.send_datagram(&snapshot))
+                    };
+                    match sent {
+                        Some(Ok(())) => shared.stats.sent(snapshot.len()),
+                        Some(Err(SendDatagramError::TooLarge))
+                            if large.as_ref().is_none_or(JoinHandle::is_finished) =>
+                        {
+                            shared.stats.sent(snapshot.len());
+                            let connection = Arc::clone(&connection);
+                            large = Some(tokio::spawn(send_alone(connection, snapshot)));
                         }
-                        Err(_) => break,
+                        Some(Err(SendDatagramError::TooLarge)) | None => viewer.hold_back(),
+                        Some(Err(_)) => break,
                     }
                 }
                 if let Ok(place) = reliable.try_reserve()
@@ -238,6 +248,12 @@ async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Byt
                 {
                     shared.stats.sent(board.len());
                     place.send(board);
+                }
+                if let Ok(place) = reliable.try_reserve()
+                    && let Some(status) = fresh(&mut status)
+                {
+                    shared.stats.sent(status.len());
+                    place.send(status);
                 }
             }
         }
@@ -412,6 +428,7 @@ mod tests {
             match player.reliable().await {
                 Kind::Walls(fresh) => walls += fresh.chunks.len(),
                 Kind::Leaderboard(_) => board = true,
+                Kind::Status(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
         }

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -26,6 +27,7 @@ pub struct World {
     pub chunk_versions: Arc<Vec<u32>>,
     pub acks: BTreeMap<u32, u32>,
     pub ranking: Arc<Ranking>,
+    pub tick_time: Duration,
 }
 
 impl World {
@@ -109,6 +111,8 @@ pub struct Viewer {
     known: Known,
     sent_ranking: Option<u64>,
     is_spectator: bool,
+    shown_tick: Option<u64>,
+    choked: u32,
 }
 
 impl Viewer {
@@ -118,6 +122,8 @@ impl Viewer {
             known: Known::default(),
             sent_ranking: None,
             is_spectator: false,
+            shown_tick: None,
+            choked: 0,
         }
     }
 
@@ -134,11 +140,27 @@ impl Viewer {
     }
 
     pub fn delta(&mut self, world: &World) -> Option<Bytes> {
-        self.known.delta(world, self.id).map(wire::delta)
+        self.notice(world.tick);
+        let mut delta = self.known.delta(world, self.id)?;
+        delta.choked = self.choked;
+        Some(wire::delta(delta))
     }
 
     pub fn snapshot(&mut self, world: &World) -> Option<Bytes> {
-        self.known.snapshot(world, self.id).map(wire::snapshot)
+        self.notice(world.tick);
+        let mut snapshot = self.known.snapshot(world, self.id)?;
+        snapshot.choked = self.choked;
+        Some(wire::snapshot(snapshot))
+    }
+
+    pub fn hold_back(&mut self) {
+        self.choked += 1;
+    }
+
+    fn notice(&mut self, tick: u64) {
+        if let Some(shown) = self.shown_tick.replace(tick) {
+            self.choked += tick.saturating_sub(shown + 1) as u32;
+        }
     }
 
     pub fn walls(&mut self, world: &World) -> Option<Bytes> {
@@ -191,6 +213,7 @@ impl Known {
             tanks: tanks_in(world, area).map(wire::tank).collect(),
             bullets: bullets_in(world, area).map(wire::bullet).collect(),
             ack: world.acks.get(&me).copied().unwrap_or_default(),
+            choked: 0,
         })
     }
 
@@ -437,6 +460,21 @@ mod tests {
         assert!(second.chunks.is_empty());
         assert_eq!(third.chunks.len(), 1);
         assert_eq!(third.chunks[0].index as usize, changed);
+    }
+
+    #[test]
+    fn skipped_ticks_are_counted_as_choked() {
+        let mut viewer = Viewer::new(1);
+        let mut world = world(vec![tank(1, 0, 0)]);
+        for tick in [10, 11, 14, 15] {
+            world.tick = tick;
+            viewer.delta(&world);
+        }
+        assert_eq!(viewer.choked, 2);
+
+        viewer.hold_back();
+
+        assert_eq!(viewer.choked, 3);
     }
 
     #[test]

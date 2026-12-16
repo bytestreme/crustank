@@ -4,6 +4,7 @@ use std::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
+    time::Duration,
 };
 
 use axum::{
@@ -24,12 +25,15 @@ use tokio::{
 use crate::{
     game::{Command, Event, Game, TICK},
     stats::{REPORT, Stats},
+    status::Reporter,
     view::{Viewer, World},
-    wire, ws, wt,
+    wire::{self, Request},
+    ws, wt,
 };
 
 const EVENT_BATCH: usize = 1024;
 const SPECTATORS: usize = 100;
+const STATUS: Duration = Duration::from_secs(1);
 
 pub struct Shared {
     pub worlds: watch::Sender<Arc<World>>,
@@ -38,6 +42,7 @@ pub struct Shared {
     events: mpsc::Sender<Event>,
     last_id: AtomicU32,
     spectators: Arc<Semaphore>,
+    status: watch::Sender<Bytes>,
     trust: Option<watch::Receiver<wt::Trust>>,
 }
 
@@ -79,6 +84,10 @@ impl Visit {
         }
     }
 
+    pub fn status(&self) -> watch::Receiver<Bytes> {
+        self.shared.status.subscribe()
+    }
+
     pub async fn begin(&self) {
         self.shared.stats.connected();
         if self.spectator.is_none() {
@@ -87,7 +96,20 @@ impl Visit {
         }
     }
 
-    pub async fn obey(&self, command: Command) {
+    pub async fn answer(&self, request: Request) -> Option<Bytes> {
+        match request {
+            Request::Ping(id) => return Some(wire::pong(id)),
+            Request::Command(command) => self.obey(command).await,
+            Request::Commands(commands) => {
+                for command in commands {
+                    self.obey(command).await;
+                }
+            }
+        }
+        None
+    }
+
+    async fn obey(&self, command: Command) {
         if self.spectator.is_none() {
             let event = Event::Input(self.id, command);
             let _ = self.shared.events.send(event).await;
@@ -101,6 +123,11 @@ impl Visit {
             println!("player {} disconnected", self.id);
         }
     }
+}
+
+pub fn fresh(status: &mut watch::Receiver<Bytes>) -> Option<Bytes> {
+    let is_fresh = status.has_changed().unwrap_or(false);
+    is_fresh.then(|| status.borrow_and_update().clone())
 }
 
 #[tokio::main]
@@ -128,9 +155,11 @@ pub async fn serve(
         stats: Stats::default(),
         last_id: AtomicU32::new(0),
         spectators: Arc::new(Semaphore::new(SPECTATORS)),
+        status: watch::Sender::default(),
         trust: door.as_ref().map(wt::Door::trust),
     });
     tokio::spawn(report(Arc::clone(&shared)));
+    tokio::spawn(tell_status(Arc::clone(&shared)));
     if let Some(door) = door {
         tokio::spawn(door.accept(Arc::clone(&shared)));
     }
@@ -183,6 +212,19 @@ async fn play(
                 }
             }
         }
+    }
+}
+
+async fn tell_status(shared: Arc<Shared>) {
+    let mut reporter = Reporter::new();
+    let mut ticker = interval(STATUS);
+
+    loop {
+        ticker.tick().await;
+        let world = Arc::clone(&shared.worlds.borrow());
+        let spectators = SPECTATORS - shared.spectators.available_permits();
+        let status = reporter.status(&world, spectators);
+        shared.status.send_replace(wire::status(status));
     }
 }
 

@@ -46,6 +46,7 @@ message Delta {
   repeated uint32 gone_bullets = 8;
   repeated Chunk chunks = 9;
   uint32 ack = 10;
+  uint32 choked = 11;
 }
 
 message Snapshot {
@@ -53,6 +54,7 @@ message Snapshot {
   repeated Tank tanks = 2;
   repeated Bullet bullets = 3;
   uint32 ack = 4;
+  uint32 choked = 5;
 }
 
 message Walls {
@@ -78,6 +80,41 @@ message Input {
   uint32 seen_tick = 4;
 }
 
+message Ping {
+  uint32 id = 1;
+}
+
+message Pong {
+  uint32 id = 1;
+}
+
+message Machine {
+  uint32 cpu_percent = 1;
+  uint32 cores = 2;
+  uint32 memory_used_mb = 3;
+  uint32 memory_mb = 4;
+  uint32 disk_used_mb = 5;
+  uint32 disk_mb = 6;
+  uint32 received_bytes = 7;
+  uint32 sent_bytes = 8;
+}
+
+message Shield {
+  uint32 passed = 1;
+  uint32 dropped = 2;
+  uint64 dropped_total = 3;
+  uint32 addresses = 4;
+  uint32 nanos = 5;
+}
+
+message Status {
+  uint32 tick_micros = 1;
+  uint32 players = 2;
+  uint32 spectators = 3;
+  Machine machine = 4;
+  Shield shield = 5;
+}
+
 message Inputs {
   repeated Input inputs = 1;
 }
@@ -86,6 +123,7 @@ message ClientMessage {
   oneof kind {
     Input input = 1;
     Inputs inputs = 2;
+    Ping ping = 3;
   }
 }
 
@@ -98,5 +136,7 @@ message ServerMessage {
     Leaderboard leaderboard = 6;
     Snapshot snapshot = 7;
     Walls walls = 8;
+    Pong pong = 9;
+    Status status = 10;
   }
 }

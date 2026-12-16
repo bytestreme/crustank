@@ -91,6 +91,8 @@ Settings are in `/etc/crustank.env`. Run the script again to update.
 
 **Cheating.** Clients send key presses, never positions. The server takes one command per player per tick, so sending commands faster does not make a tank faster.
 
+The page shows how the connection is doing, in the spirit of `net_graph`: ping, traffic both ways, **loss** (updates that never arrived) and **choke** (updates the server held back because the connection was not keeping up; only the server knows about those). On the graph one bar is one update: orange came late, red was lost, purple was held back. Next to it are the figures of the server, its machine, and the flood shield.
+
 To see what each part does, add an artificial delay and switch the parts off one by one: `http://127.0.0.1:8080/?lag=200&predict=0`. The switches are `lag` (round trip in ms), `predict=0`, `smooth=0`, `rewind=0` and `transport=websocket`.
 
 ## Load
@@ -200,7 +202,7 @@ cargo build --release -p crustank-shield
 sudo PORT=3000 LIMIT=1000 target/release/crustank-shield eth0
 ```
 
-A player sends 30 to 50 packets a second, so the default limit of 1,000 leaves room for about twenty players behind one address. `LIMIT=0` only counts. The program leaves the driver when the loader stops.
+A player sends 30 to 50 packets a second, so the default limit of 1,000 leaves room for about twenty players behind one address. `LIMIT=0` only counts. The program leaves the driver when the loader stops. With `STATE=<file>` the shield writes its figures there every second, and the server started with `SHIELD=<the same file>` shows them on the page.
 
 This helps against one or a few noisy IPv4 addresses. A flood from thousands of addresses, or one that fills the whole channel, has to be stopped by the hosting provider.
 

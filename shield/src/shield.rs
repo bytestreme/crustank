@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap, env, error::Error, ffi::CString, net::Ipv4Addr, process, time::Duration,
+    collections::HashMap, env, error::Error, ffi::CString, fs, net::Ipv4Addr, path::PathBuf,
+    process, time::Duration,
 };
 
 use aya::{
@@ -17,7 +18,8 @@ mod sender;
 
 const DEFAULT_PORT: u16 = 3000;
 const DEFAULT_LIMIT: u64 = 1000;
-const REPORT: Duration = Duration::from_secs(5);
+const SECOND: Duration = Duration::from_secs(1);
+const REPORT: u64 = 5;
 const NAMED: usize = 5;
 
 #[repr(transparent)]
@@ -63,19 +65,26 @@ async fn guard(interface: &str, port: u16, limit: u64) -> Result<(), Box<dyn Err
         ),
     }
 
-    let verdicts: PerCpuArray<_, u64> =
-        PerCpuArray::try_from(ebpf.take_map("VERDICTS").ok_or("no VERDICTS")?)?;
-    let senders: maps::HashMap<_, u32, Known> =
-        maps::HashMap::try_from(ebpf.take_map("SENDERS").ok_or("no SENDERS")?)?;
-    let mut report = Report::default();
-    let mut ticker = interval(REPORT);
-    ticker.tick().await;
-    loop {
+    let verdicts = ebpf.take_map("VERDICTS").ok_or("no VERDICTS")?;
+    let senders = ebpf.take_map("SENDERS").ok_or("no SENDERS")?;
+    let mut watch = Watch {
+        ebpf,
+        verdicts: PerCpuArray::try_from(verdicts)?,
+        senders: maps::HashMap::try_from(senders)?,
+        state: env::var_os("STATE").map(PathBuf::from),
+        totals: Totals::default(),
+        since_report: Totals::default(),
+        dropped: HashMap::new(),
+        addresses: 0,
+    };
+    let mut ticker = interval(SECOND);
+    for second in 0_u64.. {
         tokio::select! {
-            _ = ticker.tick() => report.print(&verdicts, &senders)?,
-            _ = ctrl_c() => return Ok(()),
+            _ = ticker.tick() => watch.look(second % REPORT == 0)?,
+            _ = ctrl_c() => break,
         }
     }
+    Ok(())
 }
 
 fn attach(ebpf: &mut Ebpf, interface: &str) -> Result<&'static str, Box<dyn Error>> {
@@ -89,56 +98,89 @@ fn attach(ebpf: &mut Ebpf, interface: &str) -> Result<&'static str, Box<dyn Erro
     Ok("in the network stack, because the driver cannot do it")
 }
 
-#[derive(Default)]
-struct Report {
-    totals: [u64; 2],
-    dropped: HashMap<u32, u64>,
+#[derive(Debug, Clone, Copy, Default)]
+struct Totals {
+    passed: u64,
+    dropped: u64,
+    runs: u64,
+    nanos: u64,
 }
 
-impl Report {
-    fn print(
-        &mut self,
-        verdicts: &PerCpuArray<MapData, u64>,
-        senders: &maps::HashMap<MapData, u32, Known>,
-    ) -> Result<(), Box<dyn Error>> {
-        let mut speeds = [0; 2];
-        for (index, total) in self.totals.iter_mut().enumerate() {
-            let now: u64 = verdicts.get(&(index as u32), 0)?.iter().sum();
-            speeds[index] = (now - *total) / REPORT.as_secs();
-            *total = now;
+struct Watch {
+    ebpf: Ebpf,
+    verdicts: PerCpuArray<MapData, u64>,
+    senders: maps::HashMap<MapData, u32, Known>,
+    state: Option<PathBuf>,
+    totals: Totals,
+    since_report: Totals,
+    dropped: HashMap<u32, u64>,
+    addresses: usize,
+}
+
+impl Watch {
+    fn look(&mut self, is_time_to_report: bool) -> Result<(), Box<dyn Error>> {
+        let now = self.count()?;
+        if is_time_to_report {
+            let noisiest = self.noisiest();
+            let passed = (now.passed - self.since_report.passed) / REPORT;
+            let dropped = (now.dropped - self.since_report.dropped) / REPORT;
+            println!("shield: {passed} packets/s let in, {dropped} dropped{noisiest}");
+            self.since_report = now;
         }
-        let [passed, dropped] = speeds;
-        println!(
-            "shield: {passed} packets/s let in, {dropped} dropped{}",
-            self.noisiest(senders)
-        );
+        if let Some(path) = &self.state {
+            let before = self.totals;
+            let nanos = (now.nanos - before.nanos) / (now.runs - before.runs).max(1);
+            let state = format!(
+                "{} {} {} {} {nanos}\n",
+                now.passed - before.passed,
+                now.dropped - before.dropped,
+                now.dropped,
+                self.addresses,
+            );
+            let fresh = path.with_extension("new");
+            fs::write(&fresh, state)?;
+            fs::rename(&fresh, path)?;
+        }
+        self.totals = now;
         Ok(())
     }
 
-    fn noisiest(&mut self, senders: &maps::HashMap<MapData, u32, Known>) -> String {
-        let dropped: HashMap<u32, u64> = senders
+    fn count(&self) -> Result<Totals, Box<dyn Error>> {
+        let info = self.ebpf.program("shield").ok_or("no program")?.info()?;
+        Ok(Totals {
+            passed: self.verdicts.get(&0, 0)?.iter().sum(),
+            dropped: self.verdicts.get(&1, 0)?.iter().sum(),
+            runs: info.run_count(),
+            nanos: info.run_time().as_nanos() as u64,
+        })
+    }
+
+    fn noisiest(&mut self) -> String {
+        let known: Vec<(u32, u64)> = self
+            .senders
             .iter()
             .flatten()
-            .filter(|(_, sender)| sender.0.dropped > 0)
             .map(|(address, sender)| (address, sender.0.dropped))
             .collect();
-        let mut fresh: Vec<(u64, u32)> = dropped
+        self.addresses = known.len();
+        let mut fresh: Vec<(u64, u32)> = known
             .iter()
-            .map(|(address, &count)| {
-                (
-                    count - self.dropped.get(address).copied().unwrap_or(0).min(count),
-                    *address,
-                )
+            .map(|(address, dropped)| {
+                let before = self.dropped.get(address).copied().unwrap_or(0);
+                (dropped.saturating_sub(before), *address)
             })
-            .filter(|&(count, _)| count > 0)
+            .filter(|&(dropped, _)| dropped > 0)
             .collect();
-        self.dropped = dropped;
+        self.dropped = known
+            .into_iter()
+            .filter(|&(_, dropped)| dropped > 0)
+            .collect();
         fresh.sort_unstable_by(|one, other| other.cmp(one));
         let names: Vec<String> = fresh
             .iter()
             .take(NAMED)
-            .map(|&(count, address)| {
-                format!("{} {}/s", Ipv4Addr::from(address), count / REPORT.as_secs())
+            .map(|&(dropped, address)| {
+                format!("{} {}/s", Ipv4Addr::from(address), dropped / REPORT)
             })
             .collect();
         if names.is_empty() {

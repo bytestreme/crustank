@@ -11,6 +11,7 @@ mod event_loop;
 mod game;
 mod runtime;
 mod stats;
+mod status;
 #[cfg(target_os = "linux")]
 mod uring;
 mod view;

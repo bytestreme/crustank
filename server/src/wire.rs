@@ -86,20 +86,28 @@ pub fn chunk(tiles: &[Tile], size: i32, index: usize) -> protocol::Chunk {
     }
 }
 
-pub fn input(bytes: &[u8]) -> Option<Command> {
-    match ClientMessage::decode(bytes).ok()?.kind? {
-        client_message::Kind::Input(input) => command(input),
-        client_message::Kind::Inputs(_) => None,
-    }
+pub enum Request {
+    Command(Command),
+    Commands(Vec<Command>),
+    Ping(u32),
 }
 
-pub fn inputs(bytes: &[u8]) -> Vec<Command> {
-    match ClientMessage::decode(bytes).map(|message| message.kind) {
-        Ok(Some(client_message::Kind::Inputs(inputs))) => {
-            inputs.inputs.into_iter().filter_map(command).collect()
+pub fn request(bytes: &[u8]) -> Option<Request> {
+    Some(match ClientMessage::decode(bytes).ok()?.kind? {
+        client_message::Kind::Input(input) => Request::Command(command(input)?),
+        client_message::Kind::Inputs(inputs) => {
+            Request::Commands(inputs.inputs.into_iter().filter_map(command).collect())
         }
-        _ => Vec::new(),
-    }
+        client_message::Kind::Ping(ping) => Request::Ping(ping.id),
+    })
+}
+
+pub fn pong(id: u32) -> Bytes {
+    encode(Kind::Pong(protocol::Pong { id }))
+}
+
+pub fn status(status: protocol::Status) -> Bytes {
+    encode(Kind::Status(status))
 }
 
 fn command(input: protocol::Input) -> Option<Command> {
@@ -149,6 +157,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    fn input(bytes: &[u8]) -> Option<Command> {
+        match request(bytes)? {
+            Request::Command(command) => Some(command),
+            _ => None,
+        }
+    }
 
     fn decode(bytes: Bytes) -> Kind {
         ServerMessage::decode(bytes).unwrap().kind.unwrap()

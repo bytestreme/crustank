@@ -2,51 +2,79 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>crustank</title>
-  <style>
-    body {
-      margin: 24px;
-      background: #14171a;
-      color: #d7dde3;
-      font-family: system-ui, sans-serif;
-    }
-
-    #game {
-      display: flex;
-      gap: 24px;
-      align-items: flex-start;
-    }
-
-    #field canvas {
-      display: block;
-      max-width: calc(100vw - 260px);
-      max-height: calc(100vh - 190px);
-      border: 1px solid #3a424a;
-    }
-
-    a {
-      color: #f2c14e;
-    }
-
-    #scores {
-      margin: 0;
-      padding-left: 0;
-      list-style: none;
-      line-height: 1.6;
-    }
-  </style>
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <h1>crustank</h1>
-  <p><span id="status">connecting…</span> · <span id="info"></span></p>
-  <div id="game">
-    <div id="field"></div>
-    <ol id="scores"></ol>
-  </div>
-  <p><span id="keys">Arrow keys to move, space to fire. </span><a id="mode"></a></p>
+  <main id="screen">
+    <section id="stage">
+      <div id="field"></div>
+      <div id="notice"><strong>Connecting…</strong><span></span></div>
+    </section>
+    <aside>
+      <header>
+        <h1>crustank</h1>
+        <span id="status" class="pill">connecting</span>
+      </header>
+      <nav>
+        <a id="play">Play</a>
+        <a id="watch">Watch the map</a>
+      </nav>
+      <section class="card">
+        <h2><span>Leaderboard</span><span id="players"></span></h2>
+        <ol id="scores"></ol>
+      </section>
+      <section class="card">
+        <h2><span>Network</span><span id="transport"></span></h2>
+        <canvas id="graph" title="One bar is one update, its height is its size. Orange came late, red was lost, purple was held back by the server."></canvas>
+        <dl>
+          <div><dt>fps</dt><dd id="fps">–</dd></div>
+          <div><dt>ping</dt><dd id="ping">–</dd></div>
+          <div><dt>in</dt><dd id="in-bytes">–</dd></div>
+          <div><dt>out</dt><dd id="out-bytes">–</dd></div>
+          <div><dt>in</dt><dd id="in-messages">–</dd></div>
+          <div><dt>out</dt><dd id="out-messages">–</dd></div>
+          <div title="Updates that never arrived"><dt>loss</dt><dd id="loss">–</dd></div>
+          <div title="Updates the server held back because the connection was not keeping up"><dt>choke</dt><dd id="choke">–</dd></div>
+        </dl>
+      </section>
+      <section class="card" id="server" hidden>
+        <h2><span>Server</span><span id="cores"></span></h2>
+        <dl>
+          <div class="wide" title="The server has 33 ms for every tick"><dt>tick</dt><dd id="tick-time">–</dd></div>
+        </dl>
+        <div id="machine" hidden>
+          <div class="gauges">
+            <div><span>cpu</span><b id="cpu">–</b><i><u id="cpu-meter"></u></i></div>
+            <div><span>memory</span><b id="memory">–</b><i><u id="memory-meter"></u></i></div>
+            <div><span>disk</span><b id="disk">–</b><i><u id="disk-meter"></u></i></div>
+          </div>
+          <dl>
+            <div><dt>in</dt><dd id="machine-in">–</dd></div>
+            <div><dt>out</dt><dd id="machine-out">–</dd></div>
+          </dl>
+        </div>
+      </section>
+      <section class="card" id="shield" hidden title="An eBPF program in the network driver that drops floods before the kernel touches them">
+        <h2><span>Flood shield, XDP</span><span id="addresses"></span></h2>
+        <dl>
+          <div><dt>let in</dt><dd id="passed">–</dd></div>
+          <div><dt>dropped</dt><dd id="dropped">–</dd></div>
+          <div><dt>per packet</dt><dd id="nanos">–</dd></div>
+          <div><dt>in all</dt><dd id="dropped-total">–</dd></div>
+        </dl>
+      </section>
+      <footer>
+        <p id="keys"><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> drive &nbsp; <kbd>space</kbd> fire</p>
+        <a href="https://github.com/bytestreme/crustank">How it works</a>
+      </footer>
+    </aside>
+  </main>
   <script src="https://cdn.jsdelivr.net/npm/pixi.js@8.23.0/dist/pixi.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/protobufjs@8.8.1/dist/protobuf.min.js"></script>
   <script src="pkg/crustank_wasm.js"></script>
+  <script src="hud.js"></script>
   <script src="main.js"></script>
 </body>
 </html>
