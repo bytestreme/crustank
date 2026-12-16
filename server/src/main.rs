@@ -18,7 +18,11 @@ mod wire;
 mod ws;
 mod wt;
 
-use std::{env, net::TcpListener, process};
+use std::{
+    env,
+    net::{IpAddr, TcpListener},
+    process,
+};
 
 use crustank_core::State;
 use socket2::SockRef;
@@ -27,6 +31,7 @@ use crate::game::Game;
 
 const DEFAULT_WORLD: i32 = 128;
 const DEFAULT_SEED: u64 = 1;
+const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 3000;
 const ACCEPT_QUEUE: i32 = 4096;
 const READ_BUFFER: usize = 1024;
@@ -81,7 +86,12 @@ fn main() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let host = env::var("HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
+    let Ok(host) = host.parse::<IpAddr>() else {
+        eprintln!("HOST must be an IP address, got {host}");
+        process::exit(2);
+    };
+    let listener = TcpListener::bind((host, port)).unwrap();
     SockRef::from(&listener).listen(ACCEPT_QUEUE).unwrap();
     println!(
         "listening on ws://{}/ws, transport {name}",
