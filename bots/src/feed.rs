@@ -389,7 +389,9 @@ mod tests {
                 place: 2,
                 id: 5,
                 score: 7,
+                ..Place::default()
             }),
+            ..Default::default()
         })));
 
         assert_eq!(feed.score, 7);

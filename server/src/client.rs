@@ -1,13 +1,15 @@
 use std::{
+    cell::Cell,
     io::{self, Read, Write},
     mem,
+    rc::Rc,
 };
 
 use tungstenite::{
     Error, HandshakeError, Message, WebSocket, accept_hdr_with_config,
     handshake::{
         MidHandshake,
-        server::{ErrorResponse, Request as Upgrade, Response, ServerHandshake},
+        server::{Callback, ErrorResponse, Request as Upgrade, Response, ServerHandshake},
     },
     http::StatusCode,
     protocol::WebSocketConfig,
@@ -16,7 +18,7 @@ use tungstenite::{
 use crate::{
     READ_BUFFER,
     event_loop::Shared,
-    game::Event,
+    game::{Event, Profile},
     stats::Stats,
     view::{Viewer, World},
     wire::{self, Request},
@@ -27,17 +29,18 @@ const MESSAGES_PER_READ: usize = 1024;
 
 pub struct Gone;
 
-type PathCheck = fn(&Upgrade, Response) -> Result<Response, ErrorResponse>;
+struct Doorman(Rc<Cell<Profile>>);
 
 enum Stage<S: Read + Write> {
     Arrived(S),
-    Greeting(MidHandshake<ServerHandshake<S, PathCheck>>),
+    Greeting(MidHandshake<ServerHandshake<S, Doorman>>),
     Playing(Box<WebSocket<S>>, Viewer),
     Closed,
 }
 
 pub struct Client<S: Read + Write> {
     id: u32,
+    profile: Rc<Cell<Profile>>,
     stage: Stage<S>,
 }
 
@@ -45,6 +48,7 @@ impl<S: Read + Write> Client<S> {
     pub fn new(id: u32, socket: S) -> Self {
         Self {
             id,
+            profile: Rc::default(),
             stage: Stage::Arrived(socket),
         }
     }
@@ -68,7 +72,7 @@ impl<S: Read + Write> Client<S> {
             let Stage::Playing(socket, _) = &mut self.stage else {
                 return Ok(());
             };
-            events.push(Event::Join(self.id));
+            events.push(Event::Join(self.id, self.profile.get()));
             shared.stats.connected();
             println!("player {} connected", self.id);
             let welcome = wire::welcome(self.id, shared.field_tiles);
@@ -89,8 +93,9 @@ impl<S: Read + Write> Client<S> {
                         let id = self.id;
                         events.extend(commands.into_iter().map(|one| Event::Input(id, one)));
                     }
-                    Some(Request::Ping(ping)) => {
-                        let pong = wire::pong(ping);
+                    Some(Request::Ping { id, last_ms }) => {
+                        events.push(Event::Ping(self.id, last_ms));
+                        let pong = wire::pong(id);
                         shared.stats.sent(pong.len());
                         unless_blocked(socket.write(Message::Binary(pong)))?;
                     }
@@ -129,7 +134,8 @@ impl<S: Read + Write> Client<S> {
                     .read_buffer_size(READ_BUFFER)
                     .max_message_size(Some(MESSAGE_LIMIT))
                     .max_frame_size(Some(MESSAGE_LIMIT));
-                accept_hdr_with_config(socket, game_path_only as PathCheck, Some(config))
+                let doorman = Doorman(Rc::clone(&self.profile));
+                accept_hdr_with_config(socket, doorman, Some(config))
             }
             Stage::Greeting(handshake) => handshake.handshake(),
             Stage::Playing(..) | Stage::Closed => return Err(Gone),
@@ -151,11 +157,14 @@ fn unless_blocked<T>(result: Result<T, Error>) -> Result<Option<T>, Gone> {
     }
 }
 
-fn game_path_only(request: &Upgrade, response: Response) -> Result<Response, ErrorResponse> {
-    if request.uri().path() == "/ws" {
-        return Ok(response);
+impl Callback for Doorman {
+    fn on_request(self, request: &Upgrade, response: Response) -> Result<Response, ErrorResponse> {
+        if request.uri().path() == "/ws" {
+            self.0.set(wire::profile(request.uri().query()));
+            return Ok(response);
+        }
+        let mut refusal = ErrorResponse::new(None);
+        *refusal.status_mut() = StatusCode::NOT_FOUND;
+        Err(refusal)
     }
-    let mut refusal = ErrorResponse::new(None);
-    *refusal.status_mut() = StatusCode::NOT_FOUND;
-    Err(refusal)
 }

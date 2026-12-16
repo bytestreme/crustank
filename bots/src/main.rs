@@ -1,3 +1,4 @@
+mod delay;
 mod feed;
 mod link;
 mod net;
@@ -19,6 +20,7 @@ use crustank_protocol::{Input, ServerMessage, server_message::Kind};
 use tokio::time::{interval, sleep};
 
 use crate::{
+    delay::Delayed,
     feed::{Feed, wire_direction},
     link::Network,
     net::{Net, NetPilot},
@@ -27,7 +29,7 @@ use crate::{
 
 const DEFAULT_BOTS: u64 = 100;
 const DEFAULT_URL: &str = "ws://127.0.0.1:3000/ws";
-const CONNECTS_PER_SECOND: u64 = 200;
+const CONNECT_EVERY: Duration = Duration::from_millis(5);
 const REPORT_SECONDS: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,7 @@ enum Mode {
     Wander,
     Hunt,
     Net,
+    Mix,
 }
 
 enum Pilot {
@@ -45,6 +48,27 @@ enum Pilot {
 }
 
 impl Pilot {
+    fn new(mode: Mode, index: u64, net: Option<&Net>) -> Self {
+        let seed = index + 1;
+        let second_of_pair = index.div_ceil(2) % 2 == 1;
+        match (mode, net) {
+            (Mode::Net, Some(net)) => Self::Net(Box::new(NetPilot::new(net.clone(), seed))),
+            (Mode::Mix, Some(net)) if !second_of_pair => {
+                Self::Net(Box::new(NetPilot::new(net.clone(), seed)))
+            }
+            (Mode::Hunt | Mode::Mix, _) => Self::Hunter(Box::new(Hunter::new(seed))),
+            _ => Self::Wanderer(Wanderer::new(seed)),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Wanderer(_) => "random",
+            Self::Hunter(_) => "hunter",
+            Self::Net(_) => "neural",
+        }
+    }
+
     fn decide(&mut self, sight: &Sight) -> Decision {
         match self {
             Self::Wanderer(wanderer) => wanderer.decide(),
@@ -79,8 +103,11 @@ async fn main() {
             "wander" => mode = Mode::Wander,
             "hunt" => mode = Mode::Hunt,
             "net" => mode = Mode::Net,
+            "mix" => mode = Mode::Mix,
             path if path.ends_with(".onnx") => {
-                mode = Mode::Net;
+                if mode != Mode::Mix {
+                    mode = Mode::Net;
+                }
                 net_path = Some(argument);
             }
             other => match other.parse() {
@@ -89,7 +116,11 @@ async fn main() {
             },
         }
     }
-    let net = (mode == Mode::Net).then(|| match net_path {
+    let delay_step = env::var("DELAY_STEP").map_or(0, |step| {
+        step.parse()
+            .expect("DELAY_STEP is a number of milliseconds")
+    });
+    let net = matches!(mode, Mode::Net | Mode::Mix).then(|| match net_path {
         Some(path) => Net::load(path).expect("net file is readable"),
         None => Net::champion().expect("the built-in net is fine"),
     });
@@ -99,24 +130,19 @@ async fn main() {
     let network = Arc::new(Network::new(url).await.expect("server is reachable"));
     tokio::spawn(report(mode, Arc::clone(&stats)));
     for index in 0..count {
-        let seed = index + 1;
-        let pilot = match (&net, mode) {
-            (Some(net), _) => Pilot::Net(Box::new(NetPilot::new(net.clone(), seed))),
-            (None, Mode::Hunt) => Pilot::Hunter(Box::new(Hunter::new(seed))),
-            (None, _) => Pilot::Wanderer(Wanderer::new(seed)),
-        };
+        let pilot = Pilot::new(mode, index, net.as_ref());
+        let delay = Duration::from_millis(index * delay_step);
         let watching = mode != Mode::Load;
         let network = Arc::clone(&network);
         tokio::spawn(bot(
             pilot,
+            delay,
             watching,
             network,
             index as usize,
             Arc::clone(&stats),
         ));
-        if (index + 1) % CONNECTS_PER_SECOND == 0 {
-            sleep(Duration::from_secs(1)).await;
-        }
+        sleep(CONNECT_EVERY).await;
     }
 
     tokio::signal::ctrl_c().await.unwrap();
@@ -124,12 +150,14 @@ async fn main() {
 
 async fn bot(
     mut pilot: Pilot,
+    delay: Duration,
     watching: bool,
     network: Arc<Network>,
     number: usize,
     stats: Arc<Stats>,
 ) {
-    let mut link = match network.connect(number).await {
+    let introduction = format!("bot={}&delay={}", pilot.name(), delay.as_millis());
+    let mut link = match network.connect(number, &introduction).await {
         Ok(link) => link,
         Err(error) => {
             if stats.failed.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -140,6 +168,8 @@ async fn bot(
     };
     stats.connected.fetch_add(1, Ordering::Relaxed);
 
+    let mut arriving = Delayed::new(delay / 2);
+    let mut leaving = Delayed::new(delay / 2);
     let mut feed = Feed::new();
     let mut sequence = 0;
     let mut updated: Option<(u32, Instant)> = None;
@@ -149,9 +179,12 @@ async fn bot(
     loop {
         tokio::select! {
             received = link.receive() => {
-                let Some((message, size)) = received else {
+                let Some(received) = received else {
                     break;
                 };
+                arriving.push(received);
+            }
+            (message, size) = arriving.next() => {
                 stats.received_bytes.fetch_add(size as u64, Ordering::Relaxed);
                 stats.received_messages.fetch_add(1, Ordering::Relaxed);
                 if let Some(tick) = tick_of(&message)
@@ -193,6 +226,9 @@ async fn bot(
                     seen_tick: if decision.fire { feed.sight.tick } else { 0 },
                 };
                 unanswered.push_back((sequence, Instant::now()));
+                leaving.push(input);
+            }
+            input = leaving.next() => {
                 if !link.send(input).await {
                     break;
                 }

@@ -72,15 +72,17 @@ impl Network {
         })
     }
 
-    pub async fn connect(&self, number: usize) -> Result<Link, Failure> {
+    pub async fn connect(&self, number: usize, introduction: &str) -> Result<Link, Failure> {
         match self {
             Self::WebSocket { url } => {
                 let config = WebSocketConfig::default().read_buffer_size(READ_BUFFER);
+                let url = format!("{url}?{introduction}");
                 let (socket, _) = connect_async_with_config(url, Some(config), true).await?;
                 Ok(Link::WebSocket(Box::new(socket)))
             }
             Self::WebTransport { url, sockets } => {
                 let socket = &sockets[number % sockets.len()];
+                let url = format!("{url}?{introduction}");
                 let connection = Arc::new(socket.connect(url).await?);
                 let (messages, reliable) = mpsc::channel(WAITING_MESSAGES);
                 tokio::spawn(accept_streams(Arc::clone(&connection), messages));

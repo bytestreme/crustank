@@ -1,14 +1,16 @@
 use bytes::Bytes;
 use crustank_core::{Bullet, Direction, Input, Tank, Tile, VIEW_TILES};
 use crustank_protocol::{
-    self as protocol, ClientMessage, ServerMessage, client_message, server_message::Kind,
+    self as protocol, ClientMessage, Pilot, ServerMessage, client_message, server_message::Kind,
 };
 use prost::Message;
 
 use crate::{
-    game::Command,
+    game::{Command, Profile},
     view::{CHUNK_TILES, Ranking, chunks_per_side},
 };
+
+const LONGEST_PING: u32 = 9999;
 
 pub fn welcome(id: u32, field_tiles: u32) -> Bytes {
     greeting(id, field_tiles, VIEW_TILES as u32)
@@ -45,6 +47,7 @@ pub fn leaderboard(ranking: &Ranking, id: u32) -> Bytes {
         players: ranking.places.len() as u32,
         top: ranking.top.clone(),
         own: ranking.places.get(&id).copied(),
+        teams: ranking.teams.clone(),
     }))
 }
 
@@ -86,10 +89,30 @@ pub fn chunk(tiles: &[Tile], size: i32, index: usize) -> protocol::Chunk {
     }
 }
 
+pub fn profile(query: Option<&str>) -> Profile {
+    let setting = |name: &str| {
+        let mut settings = query?.split('&').filter_map(|pair| pair.split_once('='));
+        settings
+            .find(|&(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let pilot = match setting("bot") {
+        Some("neural") => Pilot::Neural,
+        Some("hunter") => Pilot::Hunter,
+        Some(_) => Pilot::Random,
+        None => return Profile::default(),
+    };
+    let delay = setting("delay").and_then(|delay| delay.parse().ok());
+    Profile {
+        pilot,
+        ping_ms: delay.unwrap_or(0).min(LONGEST_PING),
+    }
+}
+
 pub enum Request {
     Command(Command),
     Commands(Vec<Command>),
-    Ping(u32),
+    Ping { id: u32, last_ms: u32 },
 }
 
 pub fn request(bytes: &[u8]) -> Option<Request> {
@@ -98,7 +121,10 @@ pub fn request(bytes: &[u8]) -> Option<Request> {
         client_message::Kind::Inputs(inputs) => {
             Request::Commands(inputs.inputs.into_iter().filter_map(command).collect())
         }
-        client_message::Kind::Ping(ping) => Request::Ping(ping.id),
+        client_message::Kind::Ping(ping) => Request::Ping {
+            id: ping.id,
+            last_ms: ping.last_ms.min(LONGEST_PING),
+        },
     })
 }
 
@@ -158,6 +184,17 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn bots_tell_who_they_are_and_people_do_not() {
+        let bot = |pilot, ping_ms| Profile { pilot, ping_ms };
+
+        assert_eq!(profile(Some("bot=neural&delay=30")), bot(Pilot::Neural, 30));
+        assert_eq!(profile(Some("delay=20&bot=hunter")), bot(Pilot::Hunter, 20));
+        assert_eq!(profile(Some("bot=other&delay=x")), bot(Pilot::Random, 0));
+        assert_eq!(profile(Some("delay=20")), Profile::default());
+        assert_eq!(profile(None), Profile::default());
+    }
+
     fn input(bytes: &[u8]) -> Option<Command> {
         match request(bytes)? {
             Request::Command(command) => Some(command),
@@ -208,7 +245,9 @@ mod tests {
     fn leaderboard_carries_top_and_own_place() {
         let scores: BTreeMap<u32, u32> = (1..=20).map(|id| (id, 20 - id)).collect();
 
-        let Kind::Leaderboard(board) = decode(leaderboard(&Ranking::new(1, &scores), 15)) else {
+        let Kind::Leaderboard(board) =
+            decode(leaderboard(&Ranking::new(1, &scores, &BTreeMap::new()), 15))
+        else {
             panic!("not a leaderboard");
         };
 

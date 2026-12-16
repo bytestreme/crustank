@@ -191,7 +191,7 @@ function createHud() {
       pingId += 1;
       waiting.set(pingId, performance.now());
       waiting.delete(pingId - 10);
-      return pingId;
+      return { id: pingId, lastMs: Math.round(pings.at(-1) ?? 0) };
     },
 
     pong(id) {

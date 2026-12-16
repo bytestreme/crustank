@@ -6,9 +6,9 @@ use std::{
 
 use bytes::Bytes;
 use crustank_core::{Area, BULLET_SIZE, Bullet, Crowd, Grid, TANK_SIZE, TILE, Tank, Tile};
-use crustank_protocol::{self as protocol, Place};
+use crustank_protocol::{self as protocol, Place, Team};
 
-use crate::wire;
+use crate::{game::Profile, wire};
 
 pub const CHUNK_TILES: i32 = 16;
 
@@ -51,10 +51,15 @@ pub struct Ranking {
     pub version: u64,
     pub top: Vec<Place>,
     pub places: BTreeMap<u32, Place>,
+    pub teams: Vec<Team>,
 }
 
 impl Ranking {
-    pub fn new(version: u64, scores: &BTreeMap<u32, u32>) -> Self {
+    pub fn new(
+        version: u64,
+        scores: &BTreeMap<u32, u32>,
+        profiles: &BTreeMap<u32, Profile>,
+    ) -> Self {
         let mut order: Vec<(u32, u32)> = scores.iter().map(|(&id, &score)| (id, score)).collect();
         order.sort_by_key(|&(id, score)| (std::cmp::Reverse(score), id));
 
@@ -63,17 +68,36 @@ impl Ranking {
             ..Self::default()
         };
         for (index, (id, score)) in order.into_iter().enumerate() {
+            let profile = profiles.get(&id).copied().unwrap_or_default();
             let place = Place {
                 place: index as u32 + 1,
                 id,
                 score,
+                pilot: profile.pilot as i32,
+                ping_ms: profile.ping_ms,
             };
+            ranking.count_for_team(&place);
             if index < TOP_PLACES {
                 ranking.top.push(place);
             }
             ranking.places.insert(id, place);
         }
         ranking
+    }
+
+    fn count_for_team(&mut self, place: &Place) {
+        let team = match self.teams.iter_mut().find(|team| team.pilot == place.pilot) {
+            Some(team) => team,
+            None => {
+                self.teams.push(Team {
+                    pilot: place.pilot,
+                    ..Team::default()
+                });
+                self.teams.last_mut().expect("a team was just added")
+            }
+        };
+        team.players += 1;
+        team.score += place.score;
     }
 }
 
@@ -290,6 +314,8 @@ fn bullets_in(world: &World, area: Area) -> impl Iterator<Item = &Bullet> {
 mod tests {
     use crustank_core::{Direction, VIEW_TILES};
 
+    use crustank_protocol::Pilot;
+
     use super::*;
 
     const SIZE: i32 = 128;
@@ -481,7 +507,11 @@ mod tests {
     fn spectator_sees_the_whole_big_world_and_the_board() {
         let far = (SIZE - 2) * TILE;
         let mut world = world(vec![tank(1, 0, 0), tank(2, far, far)]);
-        world.ranking = Arc::new(Ranking::new(1, &BTreeMap::from([(1, 3), (2, 5)])));
+        world.ranking = Arc::new(Ranking::new(
+            1,
+            &BTreeMap::from([(1, 3), (2, 5)]),
+            &BTreeMap::new(),
+        ));
         let mut viewer = Viewer::of_everything(SIZE * TILE);
 
         let snapshot = viewer.known.snapshot(&world, 0).unwrap();
@@ -520,10 +550,34 @@ mod tests {
     }
 
     #[test]
+    fn ranking_adds_up_teams() {
+        let profile = |pilot| Profile { pilot, ping_ms: 0 };
+        let scores = BTreeMap::from([(1, 4), (2, 3), (3, 5)]);
+        let profiles = BTreeMap::from([
+            (1, profile(Pilot::Neural)),
+            (2, profile(Pilot::Hunter)),
+            (3, profile(Pilot::Neural)),
+        ]);
+
+        let ranking = Ranking::new(1, &scores, &profiles);
+
+        let team = |pilot: Pilot| ranking.teams.iter().find(|team| team.pilot() == pilot);
+        assert_eq!(
+            team(Pilot::Neural).map(|one| (one.players, one.score)),
+            Some((2, 9))
+        );
+        assert_eq!(
+            team(Pilot::Hunter).map(|one| (one.players, one.score)),
+            Some((1, 3))
+        );
+        assert_eq!(ranking.places[&3].pilot(), Pilot::Neural);
+    }
+
+    #[test]
     fn ranking_orders_by_score_and_keeps_every_place() {
         let scores = (1..=30).map(|id| (id, id % 7)).collect();
 
-        let ranking = Ranking::new(1, &scores);
+        let ranking = Ranking::new(1, &scores, &BTreeMap::new());
 
         assert_eq!(ranking.top.len(), TOP_PLACES);
         assert_eq!((ranking.top[0].id, ranking.top[0].score), (6, 6));

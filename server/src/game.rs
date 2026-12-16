@@ -6,6 +6,7 @@ use std::{
 
 use crate::view::{Ranking, World, changed_chunks, chunks_per_side};
 use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
+use crustank_protocol::Pilot;
 
 pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
 
@@ -14,8 +15,15 @@ const SURPLUS_TICKS: u64 = TICK_RATE;
 const REPORT_TICKS: usize = 5 * TICK_RATE as usize;
 const RANKING_TICKS: u64 = TICK_RATE;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub pilot: Pilot,
+    pub ping_ms: u32,
+}
+
 pub enum Event {
-    Join(u32),
+    Join(u32, Profile),
+    Ping(u32, u32),
     Leave(u32),
     Input(u32, Command),
 }
@@ -38,11 +46,16 @@ impl Publisher {
         Self {
             tiles: Arc::new(state.map.tiles.clone()),
             chunk_versions: Arc::new(vec![1; (per_side * per_side) as usize]),
-            ranking: Arc::new(Ranking::new(0, &state.scores)),
+            ranking: Arc::new(Ranking::new(0, &state.scores, &BTreeMap::new())),
         }
     }
 
-    fn publish(&mut self, state: &State, acks: &BTreeMap<u32, u32>) -> World {
+    fn publish(
+        &mut self,
+        state: &State,
+        acks: &BTreeMap<u32, u32>,
+        profiles: &BTreeMap<u32, Profile>,
+    ) -> World {
         if *self.tiles != state.map.tiles {
             let mut versions = self.chunk_versions.to_vec();
             for chunk in changed_chunks(&self.tiles, &state.map.tiles, state.map.size) {
@@ -54,7 +67,7 @@ impl Publisher {
         if state.tick.is_multiple_of(RANKING_TICKS)
             || self.ranking.places.len() != state.scores.len()
         {
-            self.ranking = Arc::new(Ranking::new(state.tick, &state.scores));
+            self.ranking = Arc::new(Ranking::new(state.tick, &state.scores, profiles));
         }
 
         World {
@@ -203,6 +216,7 @@ pub struct Game {
     state: State,
     publisher: Publisher,
     commands: Commands,
+    profiles: BTreeMap<u32, Profile>,
     times: TickTimes,
     usual_time: Duration,
 }
@@ -212,6 +226,7 @@ impl Game {
         Self {
             publisher: Publisher::new(&state),
             commands: Commands::default(),
+            profiles: BTreeMap::new(),
             times: TickTimes::default(),
             usual_time: Duration::ZERO,
             state,
@@ -220,8 +235,19 @@ impl Game {
 
     pub fn apply(&mut self, event: Event) {
         match event {
-            Event::Join(id) => self.state.add_tank(id),
+            Event::Join(id, profile) => {
+                self.profiles.insert(id, profile);
+                self.state.add_tank(id);
+            }
+            Event::Ping(id, ping_ms) => {
+                if let Some(profile) = self.profiles.get_mut(&id)
+                    && profile.pilot == Pilot::Human
+                {
+                    profile.ping_ms = ping_ms;
+                }
+            }
             Event::Leave(id) => {
+                self.profiles.remove(&id);
                 self.state.remove_tank(id);
                 self.commands.forget(id);
             }
@@ -234,7 +260,9 @@ impl Game {
 
         self.commands.advance(self.state.tick);
         step(&mut self.state, &self.commands.inputs);
-        let mut world = self.publisher.publish(&self.state, &self.commands.acks);
+        let mut world = self
+            .publisher
+            .publish(&self.state, &self.commands.acks, &self.profiles);
         world.tick_time = self.usual_time;
 
         let elapsed = started.elapsed();
@@ -378,9 +406,9 @@ mod tests {
         let mut publisher = Publisher::new(&state);
         let acks = BTreeMap::new();
 
-        let before = publisher.publish(&state, &acks);
+        let before = publisher.publish(&state, &acks, &BTreeMap::new());
         state.map.tiles[0] = Tile::Empty;
-        let after = publisher.publish(&state, &acks);
+        let after = publisher.publish(&state, &acks, &BTreeMap::new());
 
         assert_eq!(after.chunk_versions[0], before.chunk_versions[0] + 1);
         assert_eq!(after.chunk_versions[1..], before.chunk_versions[1..]);
@@ -393,8 +421,8 @@ mod tests {
         let mut publisher = Publisher::new(&state);
         let acks = BTreeMap::new();
 
-        let first = publisher.publish(&state, &acks);
-        let second = publisher.publish(&state, &acks);
+        let first = publisher.publish(&state, &acks, &BTreeMap::new());
+        let second = publisher.publish(&state, &acks, &BTreeMap::new());
 
         assert!(Arc::ptr_eq(&first.tiles, &second.tiles));
         assert!(Arc::ptr_eq(&first.chunk_versions, &second.chunk_versions));
@@ -407,16 +435,38 @@ mod tests {
         let mut publisher = Publisher::new(&state);
         state.add_tank(5);
 
-        let world = publisher.publish(&state, &BTreeMap::new());
+        let world = publisher.publish(&state, &BTreeMap::new(), &BTreeMap::new());
 
         assert_eq!(world.ranking.places[&5].place, 1);
+    }
+
+    #[test]
+    fn people_tell_their_ping_and_bots_keep_the_one_they_came_with() {
+        let mut game = Game::new(State::with_map(
+            crustank_core::Map::empty(64),
+            vec![(0, 0), (64, 64)],
+        ));
+        let bot = Profile {
+            pilot: Pilot::Neural,
+            ping_ms: 30,
+        };
+        game.apply(Event::Join(1, Profile::default()));
+        game.apply(Event::Join(2, bot));
+
+        game.apply(Event::Ping(1, 110));
+        game.apply(Event::Ping(2, 1));
+        let world = game.tick();
+
+        let (person, bot) = (world.ranking.places[&1], world.ranking.places[&2]);
+        assert_eq!((person.pilot(), person.ping_ms), (Pilot::Human, 110));
+        assert_eq!((bot.pilot(), bot.ping_ms), (Pilot::Neural, 30));
     }
 
     #[test]
     fn player_appears_moves_and_leaves() {
         let mut game = Game::new(State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]));
 
-        game.apply(Event::Join(1));
+        game.apply(Event::Join(1, Profile::default()));
         let before = game.tick();
         game.apply(Event::Input(1, command(7, Direction::Right)));
         let after = game.tick();
