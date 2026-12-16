@@ -1,0 +1,180 @@
+# crustank
+
+Multiplayer tanks in the browser. The server, the game rules and the bots are written in Rust. One of the bots is a neural network trained from scratch in this repository.
+
+![A battle recorded in the browser](docs/battle.gif)
+
+- One world for everyone, up to 1024×1024 tiles, 30 ticks per second.
+- The same rules crate runs on the server, in the browser as WebAssembly, inside the bots and as a Python module for training.
+- 4,000 connections on a laptop: the median tick takes 2.4 ms out of the 33 ms available.
+- In a battle with scripted A* bots, the network makes 2.9 kills per death and they make 0.5.
+
+## Run it
+
+You need Rust (built with 1.100), Python 3 to serve the page, and the WebAssembly tools:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+```
+
+Build the browser part once, and again after every change in `core` or `wasm`:
+
+```bash
+./wasm/build.sh
+```
+
+Start the server:
+
+```bash
+WORLD=64 cargo run --release -p crustank-server
+```
+
+Serve the page from a second terminal:
+
+```bash
+python3 -m http.server 8080 --bind 127.0.0.1 --directory client
+```
+
+Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. The page loads PixiJS and protobuf.js from a CDN, so it needs internet access.
+
+Add five opponents from a third terminal:
+
+```bash
+cargo run --release -p crustank-bots -- 5 net
+```
+
+| Bot mode | What it does |
+| --- | --- |
+| `net` | the trained network; a path to another `.onnx` file works too |
+| `hunt` | finds a route with A*, breaks bricks on the way, shoots when the line is clear |
+| `wander` | drives and shoots at random |
+| `load` | the same, but ignores what the server sends; for load tests |
+
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED` and `PORT`. If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
+
+## How it works
+
+**Rules.** `core` has no dependencies and uses only integers. `step(&mut State, &Inputs)` moves the world one tick forward, and the same inputs always give the same result.
+
+**Server.** One task owns the world and advances it 30 times a second. Each connection is a separate task that receives the latest published world and works out what its own client does not know yet. A slow client skips ticks and never holds up the game.
+
+**Protocol.** Protobuf over WebSocket. A client receives only what is near its tank, and only changes: tanks that moved, new bullets, 16×16 blocks of walls where something broke. Bullets are sent once, and the client flies them itself.
+
+**Prediction.** The browser applies your key presses immediately, using the same Rust code as the server. When the server confirms a command, the browser starts from the confirmed position and replays the commands that are still on their way. Other tanks are drawn two ticks in the past, so that they move smoothly between updates.
+
+**Lag compensation.** A shot carries the tick the player was looking at. The server checks the bullet against the positions the tanks had then, up to 8 ticks back.
+
+**Cheating.** Clients send key presses, never positions. The server takes one command per player per tick, so sending commands faster does not make a tank faster.
+
+To see what each part does, add an artificial delay and switch the parts off one by one: `http://127.0.0.1:8080/?lag=200&predict=0`. The switches are `lag` (round trip in ms), `predict=0`, `smooth=0` and `rewind=0`.
+
+## Load
+
+Release build on an Apple M3 Pro with 12 cores, world of 256×256 tiles, bots on the same machine:
+
+| | 1,000 connections | 4,000 connections |
+| --- | --- | --- |
+| Tick, median | 0.34 ms | 2.4 ms |
+| Tick, p99 | 0.5–1.2 ms | 8–11 ms |
+| Late ticks | 0 | 0 |
+| Server CPU (100% is one core) | 103% | 374% |
+| Memory | 161 MB | 618 MB |
+| Traffic to each client | 5.4 KB/s | 15 KB/s |
+
+What individual changes gave. Each was measured right before and right after it was made, and the game has changed since, so the numbers do not add up to the table above.
+
+| Change | Measured | Before | After |
+| --- | --- | --- | --- |
+| Protobuf instead of JSON | traffic, two idle players | 4,110 B/s | 960 B/s |
+| Changes instead of full snapshots | the same | 960 B/s | 150 B/s |
+| Only what is near the player | traffic per client, 1,000 bots | 420 KB/s | 3.3 KB/s |
+| Confirmations inside the update, not as separate messages | server CPU, 1,000 bots | 145% | 100% |
+| Grid lookup instead of scanning all tanks | tick, 4,000 bots | 8.6 ms | 4.9 ms |
+| Reading the input queue as it fills, not once per tick | updates per client, 6,000 bots | 3/s | 30/s |
+| Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
+
+To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
+
+```bash
+cargo run --release -p crustank-bots -- 1000
+```
+
+The server prints tick times and traffic every five seconds.
+
+## The neural network
+
+All bots connect over the same WebSocket and receive exactly what a player's browser receives.
+
+The network looks at 265 numbers: its own tank, the four nearest enemies and how long each has stood still, incoming bullets, distances to walls, the next step of a route to the nearest enemy, and the walls around. Seven and a half times a second it picks one of ten actions: stand or drive in one of four directions, with or without firing. It has two hidden layers of 256 neurons and was trained for 120 million decisions with PPO, written here in PyTorch.
+
+It trained in fields of 2 to 16 tanks against scripted bots and its own past versions, with control delays like those in the real game. In the game it runs inside the Rust bot through [tract](https://github.com/sonos/tract), without Python.
+
+A live match through the server: 30 networks and 30 hunters in one world, everyone against everyone, 92 seconds.
+
+| | Kills | Deaths | Kills per death |
+| --- | --- | --- | --- |
+| Networks | 665 | 227 | 2.9 |
+| Hunters | 432 | 832 | 0.5 |
+
+One on one in simulation, the network makes 1,652 kills to the hunter's 334.
+
+Some things that went wrong on the way:
+
+- Training against one opponent after another made the network forget the earlier ones. It now meets all of them at once.
+- Playing against itself, it learned to avoid fights, and most rounds ran out of time. A small price for every decision fixed that.
+- It has no memory, so it could not tell a parked tank from one about to shoot, and kept waiting beside it. Adding the time each enemy has stood still, along with more practice against parked tanks, raised its kills against them from 216 to 1,272.
+- It still hesitates near some parked tanks. If the nearest enemy has not moved for three seconds, or no enemy is visible, the A* bot takes over.
+
+### Train your own
+
+You need [uv](https://docs.astral.sh/uv/). The Python packages take about 800 MB.
+
+```bash
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python maturin gymnasium numpy torch onnx onnxruntime onnxscript
+./gym/build.sh
+```
+
+Train a small network, export it and let it into the game:
+
+```bash
+.venv/bin/python gym/train.py mine --millions 5
+.venv/bin/python gym/export.py mine
+cargo run --release -p crustank-bots -- 5 bots/nets/mine.onnx
+```
+
+On the laptop above, five million decisions take a minute and a half, and the result is already about even with the hunter.
+
+`gym/matches.py mine` plays a saved network against the scripted bots. `gym/tournament.py` rates several networks against each other.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `core` | game rules |
+| `proto`, `protocol` | message schema and the Rust types generated from it |
+| `server` | WebSocket server and game loop |
+| `wasm` | `core` for the browser |
+| `client` | the page: PixiJS, plain JavaScript |
+| `pilot` | what a bot sees and how it decides: A*, hunter, network input |
+| `bots` | bot client, load generator, network runner |
+| `gym` | training: Python module in Rust, PPO, tournament |
+
+## Tests
+
+```bash
+cargo test
+```
+
+The training module needs the Python setup above:
+
+```bash
+cargo test --workspace
+for test in ppo rivals tournament; do .venv/bin/python gym/test_$test.py; done
+```
+
+## Not done yet
+
+- The server listens on 127.0.0.1 only.
+- Your own bullets appear only after the server confirms the shot; only movement is predicted.
