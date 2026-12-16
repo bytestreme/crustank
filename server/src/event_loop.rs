@@ -149,7 +149,7 @@ mod tests {
     use tungstenite::{Message, WebSocket, client};
 
     use super::*;
-    use crate::epoll;
+    use crate::{epoll, uring};
 
     const SIZE: i32 = 64;
     const TICKS: u64 = 20_000;
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn stuck_player_skips_ticks_and_then_catches_up() {
-        for worker in [epoll::run as Worker] {
+        for worker in [epoll::run as Worker, uring::run] {
             let shared: &Shared = Box::leak(Box::new(Shared::new(SIZE as u32, 1)));
             thread::spawn(move || worker(shared, &shared.doors[0]));
             let mut player = join(shared);
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn player_who_vanishes_is_reported_once() {
-        for worker in [epoll::run as Worker] {
+        for worker in [epoll::run as Worker, uring::run] {
             let shared: &Shared = Box::leak(Box::new(Shared::new(SIZE as u32, 1)));
             thread::spawn(move || worker(shared, &shared.doors[0]));
             for _ in 0..50 {

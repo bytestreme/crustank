@@ -51,7 +51,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but ignores what the server sends; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, or `epoll`). If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
 
 ## How it works
 
@@ -98,22 +98,25 @@ What individual changes gave. Each was measured right before and right after it 
 | Room for 4,096 waiting connections instead of 128 ([#8](https://github.com/bytestreme/crustank/issues/8)) | 4,000 players connect at once, the last one is in | 2.3–4.2 s | 0.08 s |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
-### tokio and a hand-written loop
+### tokio, epoll and io_uring
 
-With `TRANSPORT=epoll` the server works without tokio ([#3](https://github.com/bytestreme/crustank/issues/3)). Every thread has its own loop on epoll, a player stays on one thread for good, and the game has a thread of its own. The game, the protocol and the WebSocket library are the same in both.
+On Linux the server can work without tokio, on a loop written by hand. Every thread has its own loop, a player stays on one thread for good, and the game has a thread of its own. The game, the protocol and the WebSocket library are the same in all three.
+
+- `TRANSPORT=epoll` ([#3](https://github.com/bytestreme/crustank/issues/3)) asks the kernel which connections are ready, then reads and writes each of them.
+- `TRANSPORT=io_uring` ([#5](https://github.com/bytestreme/crustank/issues/5)) hands the kernel all the sends of a tick in one call and receives without a call per message. It needs Linux 6.1.
 
 Linux VM, 4 cores for the server, bots on other cores, average of four runs:
 
-| | tokio | epoll |
-| --- | --- | --- |
-| Server CPU, 1,000 bots | 82% | 66% |
-| Server CPU, 4,000 bots | 198% | 160% |
-| `futex` calls a second, 4,000 bots | 126,000 | about 30 |
-| `recvfrom` and `sendto` calls a second, 4,000 bots | 240,000 | 240,000 |
+| | tokio | epoll | io_uring |
+| --- | --- | --- | --- |
+| Server CPU, 1,000 bots | 82% | 66% | 67% |
+| Server CPU, 4,000 bots | 198% | 160% | 155% |
+| System calls a second, 4,000 bots | 370,000 | 258,000 | 18,000 |
+| Memory, 4,000 bots | 45 MB | 39 MB | 62 MB |
 
-The gain comes from threads that no longer wake each other. Reads and writes stay the same: one call for every message.
+The step from tokio to epoll comes from threads that no longer wake each other. io_uring makes 14 times fewer system calls than epoll, but that saves only 3% of the CPU: the kernel spends its time on TCP itself, not on getting in and out.
 
-`bench/load.sh epoll 4000` repeats the measurement on a Linux machine with ten cores.
+`bench/load.sh io_uring 4000` repeats the measurement on a Linux machine with ten cores.
 
 ### Repeat it
 

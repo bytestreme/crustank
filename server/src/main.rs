@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod bell;
 #[cfg(target_os = "linux")]
+mod buffers;
+#[cfg(target_os = "linux")]
 mod client;
 #[cfg(target_os = "linux")]
 mod epoll;
@@ -8,6 +10,8 @@ mod epoll;
 mod event_loop;
 mod game;
 mod stats;
+#[cfg(target_os = "linux")]
+mod uring;
 mod view;
 mod wire;
 mod ws;
@@ -30,6 +34,8 @@ enum Transport {
     Tokio,
     #[cfg(target_os = "linux")]
     Epoll,
+    #[cfg(target_os = "linux")]
+    IoUring,
 }
 
 impl Transport {
@@ -38,6 +44,8 @@ impl Transport {
             "tokio" => Some(Self::Tokio),
             #[cfg(target_os = "linux")]
             "epoll" => Some(Self::Epoll),
+            #[cfg(target_os = "linux")]
+            "io_uring" => Some(Self::IoUring),
             _ => None,
         }
     }
@@ -47,6 +55,8 @@ impl Transport {
             Self::Tokio => ws::serve(listener, game, field_tiles),
             #[cfg(target_os = "linux")]
             Self::Epoll => event_loop::serve(listener, game, field_tiles, epoll::run),
+            #[cfg(target_os = "linux")]
+            Self::IoUring => event_loop::serve(listener, game, field_tiles, uring::run),
         }
     }
 }
@@ -54,7 +64,7 @@ impl Transport {
 fn main() {
     let name = env::var("TRANSPORT").unwrap_or_else(|_| "tokio".to_string());
     let Some(transport) = Transport::named(&name) else {
-        eprintln!("unknown transport {name}: use tokio, or epoll on Linux");
+        eprintln!("unknown transport {name}: use tokio, or epoll and io_uring on Linux");
         process::exit(2);
     };
 
@@ -119,7 +129,7 @@ mod tests {
     const SIZE: u32 = 64;
 
     fn transports() -> Vec<Transport> {
-        ["tokio", "epoll"]
+        ["tokio", "epoll", "io_uring"]
             .into_iter()
             .filter_map(Transport::named)
             .collect()
