@@ -10,6 +10,7 @@ use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
 pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
 
 const QUEUE_LIMIT: usize = 4;
+const SURPLUS_TICKS: u64 = TICK_RATE;
 const REPORT_TICKS: usize = 5 * TICK_RATE as usize;
 const RANKING_TICKS: u64 = TICK_RATE;
 
@@ -74,29 +75,61 @@ impl Publisher {
 
 #[derive(Default)]
 struct Commands {
-    queues: BTreeMap<u32, VecDeque<Command>>,
-    received: BTreeMap<u32, u32>,
+    queues: BTreeMap<u32, Queue>,
     inputs: Inputs,
     acks: BTreeMap<u32, u32>,
 }
 
-impl Commands {
-    fn push(&mut self, id: u32, command: Command) {
-        let received = self.received.entry(id).or_default();
-        if command.sequence <= *received {
+#[derive(Default)]
+struct Queue {
+    received: u32,
+    waiting: VecDeque<Command>,
+    surplus: Option<usize>,
+}
+
+impl Queue {
+    fn push(&mut self, command: Command) {
+        if command.sequence <= self.received {
             return;
         }
-        *received = command.sequence;
-        let queue = self.queues.entry(id).or_default();
-        if queue.len() == QUEUE_LIMIT {
-            queue.pop_front();
+        self.received = command.sequence;
+        if self.waiting.len() == QUEUE_LIMIT {
+            self.skip();
         }
-        queue.push_back(command);
+        self.waiting.push_back(command);
+    }
+
+    fn take(&mut self, tick: u64) -> Option<Command> {
+        let command = self.waiting.pop_front();
+        let left = self.waiting.len();
+        let surplus = self.surplus.map_or(left, |surplus| surplus.min(left));
+        self.surplus = Some(surplus);
+        if tick.is_multiple_of(SURPLUS_TICKS) {
+            for _ in 0..surplus {
+                self.skip();
+            }
+            self.surplus = None;
+        }
+        command
+    }
+
+    fn skip(&mut self) {
+        if let Some(skipped) = self.waiting.pop_front()
+            && let Some(next) = self.waiting.front_mut()
+        {
+            next.input.fire |= skipped.input.fire;
+        }
+    }
+}
+
+impl Commands {
+    fn push(&mut self, id: u32, command: Command) {
+        self.queues.entry(id).or_default().push(command);
     }
 
     fn advance(&mut self, tick: u64) {
         for (&id, queue) in &mut self.queues {
-            if let Some(command) = queue.pop_front() {
+            if let Some(command) = queue.take(tick) {
                 let mut input = command.input;
                 input.rewind = rewind(tick, command.seen_tick);
                 self.inputs.insert(id, input);
@@ -107,7 +140,6 @@ impl Commands {
 
     fn forget(&mut self, id: u32) {
         self.queues.remove(&id);
-        self.received.remove(&id);
         self.inputs.remove(&id);
         self.acks.remove(&id);
     }
@@ -273,8 +305,8 @@ mod tests {
         }
 
         let mut ticks = 0;
-        while !commands.queues[&1].is_empty() {
-            commands.advance(0);
+        while !commands.queues[&1].waiting.is_empty() {
+            commands.advance(1);
             ticks += 1;
         }
 
@@ -448,7 +480,54 @@ mod tests {
         commands.push(1, command(2, Direction::Down));
         commands.push(1, command(3, Direction::Left));
 
-        assert_eq!(commands.queues[&1].len(), 3);
+        assert_eq!(commands.queues[&1].waiting.len(), 3);
+    }
+
+    fn steady_stream(commands: &mut Commands, sequences: std::ops::Range<u32>, first_tick: u64) {
+        for (sequence, tick) in sequences.zip(first_tick..) {
+            commands.push(1, command(sequence, Direction::Right));
+            commands.advance(tick);
+        }
+    }
+
+    #[test]
+    fn surplus_after_a_hiccup_is_gone_in_two_seconds() {
+        let mut commands = Commands::default();
+        for sequence in 1..=3 {
+            commands.push(1, command(sequence, Direction::Right));
+        }
+
+        steady_stream(&mut commands, 4..4 + 2 * SURPLUS_TICKS as u32, 1);
+
+        assert!(commands.queues[&1].waiting.is_empty());
+        assert_eq!(commands.acks[&1], 3 + 2 * SURPLUS_TICKS as u32);
+    }
+
+    #[test]
+    fn steady_stream_loses_nothing() {
+        let mut commands = Commands::default();
+
+        for sequence in 1..=4 * SURPLUS_TICKS as u32 {
+            commands.push(1, command(sequence, Direction::Right));
+            commands.advance(u64::from(sequence));
+            assert_eq!(commands.acks[&1], sequence);
+        }
+    }
+
+    #[test]
+    fn shot_among_skipped_commands_is_fired_later() {
+        let mut queue = Queue::default();
+        queue.push(command(1, Direction::Up));
+        queue.push(Command {
+            sequence: 2,
+            ..shot_seen_at(0)
+        });
+        queue.push(command(3, Direction::Up));
+
+        queue.take(1);
+        queue.skip();
+
+        assert!(queue.take(2).unwrap().input.fire);
     }
 
     #[test]

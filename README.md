@@ -99,6 +99,7 @@ What individual changes gave. Each was measured right before and right after it 
 | Sending every update at once, `TCP_NODELAY` ([#6](https://github.com/bytestreme/crustank/issues/6)) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
 | Room for 4,096 waiting connections instead of 128 ([#8](https://github.com/bytestreme/crustank/issues/8)) | 4,000 players connect at once, the last one is in | 2.3–4.2 s | 0.08 s |
 | WebTransport instead of WebSocket ([#13](https://github.com/bytestreme/crustank/issues/13)) | pauses of 100 ms and more at 3% of packets lost, per player a minute | 54 | 0.4 |
+| Throwing away commands that piled up ([#23](https://github.com/bytestreme/crustank/issues/23)) | answer to a command after the network stopped for 0.4 s | 126 ms | 31 ms |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
 ### tokio, epoll and io_uring
@@ -161,7 +162,7 @@ To repeat a load test, raise the file limit in both terminals with `ulimit -n 20
 cargo run --release -p crustank-bots -- 1000
 ```
 
-The server prints tick times and traffic every five seconds, the bots print the pauses between updates.
+The server prints tick times and traffic every five seconds, the bots print the pauses between updates and how soon the server answers a command.
 
 On macOS stay at about a thousand bots: its loopback interface has a short queue and drops packets above that ([#19](https://github.com/bytestreme/crustank/issues/19)). On Linux use `bench/load.sh tokio 4000`.
 

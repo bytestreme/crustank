@@ -1,9 +1,10 @@
 mod feed;
 mod link;
 mod net;
-mod pauses;
+mod times;
 
 use std::{
+    collections::VecDeque,
     env,
     sync::{
         Arc,
@@ -21,7 +22,7 @@ use crate::{
     feed::{Feed, wire_direction},
     link::Network,
     net::{Net, NetPilot},
-    pauses::Pauses,
+    times::Times,
 };
 
 const DEFAULT_BOTS: u64 = 100;
@@ -63,7 +64,8 @@ struct Stats {
     sent_messages: AtomicU64,
     kills: AtomicU64,
     deaths: AtomicU64,
-    pauses: Pauses,
+    pauses: Times,
+    answers: Times,
 }
 
 #[tokio::main]
@@ -139,6 +141,7 @@ async fn bot(
     let mut feed = Feed::new();
     let mut sequence = 0;
     let mut updated: Option<(u32, Instant)> = None;
+    let mut unanswered: VecDeque<(u32, Instant)> = VecDeque::new();
     let mut ticker = interval(Duration::from_micros(1_000_000 / TICK_RATE));
 
     loop {
@@ -155,6 +158,15 @@ async fn bot(
                     let now = Instant::now();
                     if let Some((_, before)) = updated.replace((tick, now)) {
                         stats.pauses.record(now - before);
+                    }
+                }
+                let ack = ack_of(&message);
+                while let Some(&(sequence, sent)) = unanswered.front()
+                    && sequence <= ack
+                {
+                    unanswered.pop_front();
+                    if sequence == ack {
+                        stats.answers.record(sent.elapsed());
                     }
                 }
                 if watching {
@@ -178,6 +190,7 @@ async fn bot(
                     sequence,
                     seen_tick: if decision.fire { feed.sight.tick } else { 0 },
                 };
+                unanswered.push_back((sequence, Instant::now()));
                 if !link.send(input).await {
                     break;
                 }
@@ -187,6 +200,14 @@ async fn bot(
     }
 
     stats.connected.fetch_sub(1, Ordering::Relaxed);
+}
+
+fn ack_of(message: &ServerMessage) -> u32 {
+    match &message.kind {
+        Some(Kind::Delta(delta)) => delta.ack,
+        Some(Kind::Snapshot(snapshot)) => snapshot.ack,
+        _ => 0,
+    }
 }
 
 fn tick_of(message: &ServerMessage) -> Option<u32> {
@@ -230,7 +251,10 @@ async fn report(mode: Mode, stats: Arc<Stats>) {
             println!("bots: 0 connected, {failed} failed");
         }
         if let Some(summary) = stats.pauses.take() {
-            println!("bots: {summary}");
+            println!("bots: pause between updates: {summary}");
+        }
+        if let Some(summary) = stats.answers.take() {
+            println!("bots: answer to a command: {summary}");
         }
     }
 }

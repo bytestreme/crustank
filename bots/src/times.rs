@@ -5,27 +5,27 @@ use std::{
 };
 
 const LONGEST: usize = 10_000;
-const FREEZE: usize = 100;
+const SLOW: usize = 100;
 
-pub struct Pauses(Vec<AtomicU64>);
+pub struct Times(Vec<AtomicU64>);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Summary {
     median: usize,
     p99: usize,
     longest: usize,
-    freezes: u64,
+    slow: u64,
 }
 
-impl Default for Pauses {
+impl Default for Times {
     fn default() -> Self {
         Self((0..=LONGEST).map(|_| AtomicU64::new(0)).collect())
     }
 }
 
-impl Pauses {
-    pub fn record(&self, pause: Duration) {
-        let millis = (pause.as_secs_f64() * 1000.0).round() as usize;
+impl Times {
+    pub fn record(&self, time: Duration) {
+        let millis = (time.as_secs_f64() * 1000.0).round() as usize;
         self.0[millis.min(LONGEST)].fetch_add(1, Relaxed);
     }
 
@@ -49,7 +49,7 @@ impl Pauses {
             median: at(50),
             p99: at(99),
             longest: at(100),
-            freezes: counts[FREEZE..].iter().sum(),
+            slow: counts[SLOW..].iter().sum(),
         })
     }
 }
@@ -58,8 +58,8 @@ impl fmt::Display for Summary {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "pause between updates: median {} ms, p99 {} ms, longest {} ms, {} of {FREEZE} ms or more",
-            self.median, self.p99, self.longest, self.freezes,
+            "median {} ms, p99 {} ms, longest {} ms, {} of {SLOW} ms or more",
+            self.median, self.p99, self.longest, self.slow,
         )
     }
 }
@@ -68,42 +68,42 @@ impl fmt::Display for Summary {
 mod tests {
     use super::*;
 
-    fn pauses(millis: impl IntoIterator<Item = u64>) -> Pauses {
-        let pauses = Pauses::default();
+    fn times(millis: impl IntoIterator<Item = u64>) -> Times {
+        let times = Times::default();
         for value in millis {
-            pauses.record(Duration::from_millis(value));
+            times.record(Duration::from_millis(value));
         }
-        pauses
+        times
     }
 
     #[test]
-    fn summary_finds_median_p99_longest_and_freezes() {
-        let pauses = pauses((1..=200).rev());
+    fn summary_finds_median_p99_longest_and_slow_ones() {
+        let times = times((1..=200).rev());
 
         assert_eq!(
-            pauses.take(),
+            times.take(),
             Some(Summary {
                 median: 100,
                 p99: 198,
                 longest: 200,
-                freezes: 101,
+                slow: 101,
             })
         );
     }
 
     #[test]
     fn every_summary_starts_from_scratch() {
-        let pauses = pauses([33, 34]);
+        let times = times([33, 34]);
 
-        pauses.take();
+        times.take();
 
-        assert_eq!(pauses.take(), None);
+        assert_eq!(times.take(), None);
     }
 
     #[test]
-    fn very_long_pause_is_counted_at_the_limit() {
-        let pauses = pauses([1_000_000]);
+    fn very_long_time_is_counted_at_the_limit() {
+        let times = times([1_000_000]);
 
-        assert_eq!(pauses.take().unwrap().longest, LONGEST);
+        assert_eq!(times.take().unwrap().longest, LONGEST);
     }
 }
