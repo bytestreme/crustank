@@ -8,7 +8,16 @@
 	encode gzip
 	@game path /ws /watch /certificate
 	reverse_proxy @game 127.0.0.1:3000
-	header Cache-Control no-cache
+	@hashed {
+		path /assets/*
+		file
+	}
+	@other not {
+		path /assets/*
+		file
+	}
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	header @other Cache-Control no-cache
 	root * /opt/crustank/page
 	file_server
 }

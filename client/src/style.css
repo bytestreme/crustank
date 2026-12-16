@@ -356,10 +356,6 @@ footer {
   font-size: 13px;
 }
 
-footer a {
-  color: var(--accent);
-}
-
 kbd {
   padding: 1px 6px;
   border: 1px solid var(--line);

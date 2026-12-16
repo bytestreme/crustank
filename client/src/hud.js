@@ -8,7 +8,7 @@ const RESPAWN_MS = 2000;
 
 const BAR_COLORS = { ok: "#5fb0e2", late: "#f0a04b", lost: "#e2604f", choked: "#b48ae0" };
 
-const hud = createHud();
+export const hud = createHud();
 
 function createHud() {
   const element = (id) => document.getElementById(id);

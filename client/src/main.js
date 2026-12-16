@@ -1,3 +1,11 @@
+import { Application, Container, Graphics } from "pixi.js";
+import protobuf from "protobufjs";
+
+import loadCore, * as core from "../pkg/crustank_wasm.js";
+import schemaText from "../../proto/crustank.proto?raw";
+import { hud } from "./hud.js";
+import "./style.css";
+
 const PROTOCOL_VERSION = 9;
 const PARAMS = new URLSearchParams(location.search);
 const SECURE = location.protocol === "https:";
@@ -67,12 +75,12 @@ const OTHER_COLORS = [
 const fieldEl = document.getElementById("field");
 const scoresEl = document.getElementById("scores");
 
-const app = new PIXI.Application();
-const world = new PIXI.Container();
-const wallsLayer = new PIXI.Container();
+const app = new Application();
+const world = new Container();
+const wallsLayer = new Container();
 const wallChunks = new Map();
-const bulletsLayer = new PIXI.Graphics();
-const tanksLayer = new PIXI.Container();
+const bulletsLayer = new Graphics();
+const tanksLayer = new Container();
 const tankViews = new Map();
 
 const held = [];
@@ -131,19 +139,19 @@ function showModes() {
 
 async function start() {
   showModes();
-  await wasm_bindgen();
-  TILE = wasm_bindgen.tile();
-  TANK_SIZE = wasm_bindgen.tank_size();
-  BULLET_SIZE = wasm_bindgen.bullet_size();
-  BULLET_SPEED = wasm_bindgen.bullet_speed();
-  TICK_MS = 1000 / wasm_bindgen.tick_rate();
+  await loadCore();
+  TILE = core.tile();
+  TANK_SIZE = core.tank_size();
+  BULLET_SIZE = core.bullet_size();
+  BULLET_SPEED = core.bullet_speed();
+  TICK_MS = 1000 / core.tick_rate();
 
   await app.init({ background: 0x1d2226 });
   fieldEl.append(app.canvas);
   world.addChild(wallsLayer, bulletsLayer, tanksLayer);
   app.stage.addChild(world);
 
-  const schema = await protobuf.load("crustank.proto");
+  const schema = protobuf.parse(schemaText).root;
   ServerMessage = schema.lookupType("crustank.ServerMessage");
   ClientMessage = schema.lookupType("crustank.ClientMessage");
   Delta = schema.lookupType("crustank.Delta");
@@ -331,7 +339,7 @@ function receive(bytes) {
     CHUNK_TILES = message.welcome.chunkTiles;
     app.renderer.resize(VIEW_SIZE, VIEW_SIZE);
     shownTiles = new Uint8Array(FIELD_TILES * FIELD_TILES);
-    game = new wasm_bindgen.Game(FIELD_TILES);
+    game = new core.Game(FIELD_TILES);
     world.addChildAt(createGrid(), 0);
     return;
   }
@@ -777,7 +785,7 @@ function drawChunk(chunk) {
 
   let graphics = wallChunks.get(chunk);
   if (graphics === undefined) {
-    graphics = new PIXI.Graphics();
+    graphics = new Graphics();
     wallChunks.set(chunk, graphics);
     wallsLayer.addChild(graphics);
   }
@@ -818,7 +826,7 @@ function drawConcrete(graphics, x, y, size) {
 
 function createGrid() {
   const step = TANK_SIZE * SCALE;
-  const grid = new PIXI.Graphics();
+  const grid = new Graphics();
   for (let line = step; line < FIELD_SIZE; line += step) {
     grid.moveTo(line, 0).lineTo(line, FIELD_SIZE);
     grid.moveTo(0, line).lineTo(FIELD_SIZE, line);
@@ -830,7 +838,7 @@ function createGrid() {
 function createTankView(colors) {
   const size = TANK_SIZE * SCALE;
   const half = size / 2;
-  return new PIXI.Graphics()
+  return new Graphics()
     .rect(-half, -half, size * 0.24, size)
     .rect(half - size * 0.24, -half, size * 0.24, size)
     .fill(colors.tracks)

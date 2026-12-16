@@ -44,9 +44,11 @@ for part in crustank-linux-x64 crustank-page; do
 done
 mkdir -p /opt/crustank
 install -m 755 "$FRESH"/crustank-{server,bots,shield} "$HERE/certificate.sh" /opt/crustank/
-rm -rf /opt/crustank/page
-cp -r "$FRESH/page" /opt/crustank/page
+rm -rf /opt/crustank/page.new
+cp -r "$FRESH/page" /opt/crustank/page.new
 chmod -R a+rX /opt/crustank
+rm -rf /opt/crustank/page
+mv /opt/crustank/page.new /opt/crustank/page
 
 command -v caddy > /dev/null || { apt-get update -q; apt-get install -y -q caddy; } > /dev/null
 install -m 644 "$HERE/Caddyfile" /etc/caddy/Caddyfile
