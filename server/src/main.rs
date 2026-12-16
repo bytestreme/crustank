@@ -7,6 +7,7 @@ use std::{env, sync::Arc};
 
 use axum::{Router, routing::get, serve::ListenerExt};
 use crustank_core::State;
+use socket2::SockRef;
 use tokio::{
     net::TcpListener,
     sync::{mpsc, watch},
@@ -15,6 +16,7 @@ use tokio::{
 const DEFAULT_WORLD: i32 = 128;
 const DEFAULT_SEED: u64 = 1;
 const DEFAULT_PORT: u16 = 3000;
+const ACCEPT_QUEUE: i32 = 4096;
 
 #[tokio::main]
 async fn main() {
@@ -40,6 +42,7 @@ async fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_PORT);
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    SockRef::from(&listener).listen(ACCEPT_QUEUE).unwrap();
     println!("listening on ws://{}/ws", listener.local_addr().unwrap());
 
     let listener = listener.tap_io(|stream| {
