@@ -12,8 +12,8 @@ ADDRESS=$(ip route get 1.1.1.1 | grep -o 'src [0-9.]*' | cut -d' ' -f2)
 if [ ! -f /etc/crustank.env ]; then
   cat > /etc/crustank.env <<SETTINGS
 DOMAIN=${DOMAIN:-${ADDRESS//./-}.sslip.io}
-WORLD=64
-BOTS=6
+WORLD=160
+BOTS=40
 LIMIT=1000
 SETTINGS
 elif [ -n "${DOMAIN:-}" ]; then
