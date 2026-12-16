@@ -114,7 +114,7 @@ async fn main() {
 
 async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
     let config = WebSocketConfig::default().read_buffer_size(READ_BUFFER);
-    let Ok((socket, _)) = connect_async_with_config(&url, Some(config), false).await else {
+    let Ok((socket, _)) = connect_async_with_config(&url, Some(config), true).await else {
         stats.failed.fetch_add(1, Ordering::Relaxed);
         return;
     };

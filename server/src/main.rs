@@ -5,7 +5,7 @@ mod ws;
 
 use std::{env, sync::Arc};
 
-use axum::{Router, routing::get};
+use axum::{Router, routing::get, serve::ListenerExt};
 use crustank_core::State;
 use tokio::{
     net::TcpListener,
@@ -42,6 +42,9 @@ async fn main() {
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     println!("listening on ws://{}/ws", listener.local_addr().unwrap());
 
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     axum::serve(listener, app).await.unwrap();
 }
 
