@@ -1,0 +1,11 @@
+[package]
+name = "crustank-protocol"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+prost = "0.14.6"
+
+[build-dependencies]
+prost-build = "0.14.6"
+protox = "0.10.0"

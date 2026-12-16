@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package crustank;
+
+enum Direction {
+  DIRECTION_UP = 0;
+  DIRECTION_DOWN = 1;
+  DIRECTION_LEFT = 2;
+  DIRECTION_RIGHT = 3;
+}
+
+message Tank {
+  uint32 id = 1;
+  uint32 x = 2;
+  uint32 y = 3;
+  Direction direction = 4;
+}
+
+message Bullet {
+  uint32 x = 1;
+  uint32 y = 2;
+  Direction direction = 3;
+  uint32 id = 4;
+}
+
+message Chunk {
+  uint32 index = 1;
+  bytes tiles = 2;
+}
+
+message Welcome {
+  uint32 protocol = 1;
+  uint32 id = 2;
+  uint32 field_tiles = 3;
+  uint32 view_tiles = 4;
+  uint32 chunk_tiles = 5;
+}
+
+message Delta {
+  reserved 5, 6, 7;
+
+  uint32 tick = 1;
+  repeated Tank tanks = 2;
+  repeated uint32 gone_tanks = 3;
+  repeated Bullet bullets = 4;
+  repeated uint32 gone_bullets = 8;
+  repeated Chunk chunks = 9;
+  uint32 ack = 10;
+}
+
+message Place {
+  uint32 place = 1;
+  uint32 id = 2;
+  uint32 score = 3;
+}
+
+message Leaderboard {
+  uint32 players = 1;
+  repeated Place top = 2;
+  Place own = 3;
+}
+
+message Input {
+  optional Direction direction = 1;
+  bool fire = 2;
+  uint32 sequence = 3;
+  uint32 seen_tick = 4;
+}
+
+message ClientMessage {
+  oneof kind {
+    Input input = 1;
+  }
+}
+
+message ServerMessage {
+  reserved 2, 3, 5;
+
+  oneof kind {
+    Welcome welcome = 1;
+    Delta delta = 4;
+    Leaderboard leaderboard = 6;
+  }
+}

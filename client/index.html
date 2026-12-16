@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>crustank</title>
+  <style>
+    body {
+      margin: 24px;
+      background: #14171a;
+      color: #d7dde3;
+      font-family: system-ui, sans-serif;
+    }
+
+    #game {
+      display: flex;
+      gap: 24px;
+      align-items: flex-start;
+    }
+
+    #field canvas {
+      display: block;
+      border: 1px solid #3a424a;
+    }
+
+    #scores {
+      margin: 0;
+      padding-left: 0;
+      list-style: none;
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <h1>crustank</h1>
+  <p><span id="status">подключение…</span> · <span id="info"></span></p>
+  <div id="game">
+    <div id="field"></div>
+    <ol id="scores"></ol>
+  </div>
+  <p>Стрелки — движение, пробел — огонь.</p>
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@8.23.0/dist/pixi.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/protobufjs@8.8.1/dist/protobuf.min.js"></script>
+  <script src="pkg/crustank_wasm.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

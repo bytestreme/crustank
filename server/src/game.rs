@@ -1,0 +1,465 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
+use tokio::{
+    sync::{mpsc, watch},
+    time::interval,
+};
+
+use crate::view::{Ranking, World, changed_chunks, chunks_per_side};
+
+const QUEUE_LIMIT: usize = 4;
+const REPORT_TICKS: usize = 5 * TICK_RATE as usize;
+const RANKING_TICKS: u64 = TICK_RATE;
+const EVENT_BATCH: usize = 1024;
+
+pub enum Event {
+    Join(u32),
+    Leave(u32),
+    Input(u32, Command),
+}
+
+pub struct Command {
+    pub sequence: u32,
+    pub seen_tick: u32,
+    pub input: Input,
+}
+
+struct Publisher {
+    tiles: Arc<Vec<Tile>>,
+    chunk_versions: Arc<Vec<u32>>,
+    ranking: Arc<Ranking>,
+}
+
+impl Publisher {
+    fn new(state: &State) -> Self {
+        let per_side = chunks_per_side(state.map.size);
+        Self {
+            tiles: Arc::new(state.map.tiles.clone()),
+            chunk_versions: Arc::new(vec![1; (per_side * per_side) as usize]),
+            ranking: Arc::new(Ranking::new(0, &state.scores)),
+        }
+    }
+
+    fn publish(&mut self, state: &State, acks: &BTreeMap<u32, u32>) -> World {
+        if *self.tiles != state.map.tiles {
+            let mut versions = self.chunk_versions.to_vec();
+            for chunk in changed_chunks(&self.tiles, &state.map.tiles, state.map.size) {
+                versions[chunk] += 1;
+            }
+            self.chunk_versions = Arc::new(versions);
+            self.tiles = Arc::new(state.map.tiles.clone());
+        }
+        if state.tick.is_multiple_of(RANKING_TICKS)
+            || self.ranking.places.len() != state.scores.len()
+        {
+            self.ranking = Arc::new(Ranking::new(state.tick, &state.scores));
+        }
+
+        World {
+            tick: state.tick,
+            size: state.map.size,
+            tiles: Arc::clone(&self.tiles),
+            chunk_versions: Arc::clone(&self.chunk_versions),
+            acks: acks.clone(),
+            ranking: Arc::clone(&self.ranking),
+            ..World::default()
+        }
+        .with_objects(
+            state.history.back().cloned().unwrap_or_default(),
+            state.bullets.clone(),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Commands {
+    queues: BTreeMap<u32, VecDeque<Command>>,
+    inputs: Inputs,
+    acks: BTreeMap<u32, u32>,
+}
+
+impl Commands {
+    fn push(&mut self, id: u32, command: Command) {
+        let queue = self.queues.entry(id).or_default();
+        if queue.len() == QUEUE_LIMIT {
+            queue.pop_front();
+        }
+        queue.push_back(command);
+    }
+
+    fn advance(&mut self, tick: u64) {
+        for (&id, queue) in &mut self.queues {
+            if let Some(command) = queue.pop_front() {
+                let mut input = command.input;
+                input.rewind = rewind(tick, command.seen_tick);
+                self.inputs.insert(id, input);
+                self.acks.insert(id, command.sequence);
+            }
+        }
+    }
+
+    fn forget(&mut self, id: u32) {
+        self.queues.remove(&id);
+        self.inputs.remove(&id);
+        self.acks.remove(&id);
+    }
+}
+
+#[derive(Default)]
+struct TickTimes {
+    samples: Vec<Duration>,
+}
+
+struct Summary {
+    median: Duration,
+    p99: Duration,
+    max: Duration,
+    late: usize,
+}
+
+impl TickTimes {
+    fn record(&mut self, elapsed: Duration) {
+        self.samples.push(elapsed);
+    }
+
+    fn is_full(&self) -> bool {
+        self.samples.len() >= REPORT_TICKS
+    }
+
+    fn summarize(&mut self, budget: Duration) -> Summary {
+        self.samples.sort();
+        let summary = Summary {
+            median: percentile(&self.samples, 50),
+            p99: percentile(&self.samples, 99),
+            max: percentile(&self.samples, 100),
+            late: self.samples.iter().filter(|&&time| time > budget).count(),
+        };
+        self.samples.clear();
+        summary
+    }
+}
+
+fn percentile(sorted: &[Duration], percent: usize) -> Duration {
+    if sorted.is_empty() {
+        return Duration::ZERO;
+    }
+    let rank = (sorted.len() * percent).div_ceil(100).max(1);
+    sorted[rank - 1]
+}
+
+fn millis(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
+fn rewind(tick: u64, seen_tick: u32) -> u32 {
+    if seen_tick == 0 {
+        return 0;
+    }
+    let ticks_ago = tick.saturating_sub(u64::from(seen_tick));
+    ticks_ago.min(MAX_REWIND as u64) as u32
+}
+
+pub async fn run(
+    mut state: State,
+    mut events: mpsc::Receiver<Event>,
+    worlds: watch::Sender<Arc<World>>,
+) {
+    let mut publisher = Publisher::new(&state);
+    let mut commands = Commands::default();
+    let mut times = TickTimes::default();
+    let budget = Duration::from_micros(1_000_000 / TICK_RATE);
+    let mut ticker = interval(budget);
+    let mut batch = Vec::with_capacity(EVENT_BATCH);
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = ticker.tick() => {}
+            count = events.recv_many(&mut batch, EVENT_BATCH) => {
+                if count == 0 {
+                    break;
+                }
+                for event in batch.drain(..) {
+                    match event {
+                        Event::Join(id) => state.add_tank(id),
+                        Event::Leave(id) => {
+                            state.remove_tank(id);
+                            commands.forget(id);
+                        }
+                        Event::Input(id, command) => commands.push(id, command),
+                    }
+                }
+                continue;
+            }
+        }
+        let started = Instant::now();
+
+        commands.advance(state.tick);
+        step(&mut state, &commands.inputs);
+
+        worlds.send_replace(Arc::new(publisher.publish(&state, &commands.acks)));
+
+        times.record(started.elapsed());
+        if times.is_full() {
+            let summary = times.summarize(budget);
+            println!(
+                "tick: {} tanks, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
+                state.tanks.len(),
+                millis(summary.median),
+                millis(summary.p99),
+                millis(summary.max),
+                millis(budget),
+                summary.late,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crustank_core::Direction;
+
+    use super::*;
+
+    fn command(sequence: u32, direction: Direction) -> Command {
+        Command {
+            sequence,
+            seen_tick: 0,
+            input: Input {
+                direction: Some(direction),
+                fire: false,
+                rewind: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn one_command_is_taken_per_tick() {
+        let mut commands = Commands::default();
+        commands.push(1, command(1, Direction::Up));
+        commands.push(1, command(2, Direction::Down));
+
+        commands.advance(0);
+
+        assert_eq!(commands.acks[&1], 1);
+        assert_eq!(commands.inputs[&1].direction, Some(Direction::Up));
+    }
+
+    #[test]
+    fn last_input_stays_when_queue_is_empty() {
+        let mut commands = Commands::default();
+        commands.push(1, command(1, Direction::Left));
+        commands.advance(0);
+
+        commands.advance(0);
+
+        assert_eq!(commands.acks[&1], 1);
+        assert_eq!(commands.inputs[&1].direction, Some(Direction::Left));
+    }
+
+    #[test]
+    fn flood_of_commands_does_not_speed_up_the_player() {
+        let mut commands = Commands::default();
+        for sequence in 1..=1000 {
+            commands.push(1, command(sequence, Direction::Right));
+        }
+
+        let mut ticks = 0;
+        while !commands.queues[&1].is_empty() {
+            commands.advance(0);
+            ticks += 1;
+        }
+
+        assert_eq!(ticks, QUEUE_LIMIT);
+        assert_eq!(commands.acks[&1], 1000);
+    }
+
+    fn shot_seen_at(seen_tick: u32) -> Command {
+        Command {
+            sequence: 1,
+            seen_tick,
+            input: Input {
+                direction: None,
+                fire: true,
+                rewind: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn rewind_is_how_long_ago_the_shooter_saw_the_world() {
+        let mut commands = Commands::default();
+        commands.push(1, shot_seen_at(100));
+
+        commands.advance(105);
+
+        assert_eq!(commands.inputs[&1].rewind, 5);
+    }
+
+    #[test]
+    fn rewind_is_capped() {
+        let mut commands = Commands::default();
+        commands.push(1, shot_seen_at(100));
+
+        commands.advance(100_000);
+
+        assert_eq!(commands.inputs[&1].rewind, MAX_REWIND as u32);
+    }
+
+    #[test]
+    fn seen_tick_from_the_future_gives_no_rewind() {
+        let mut commands = Commands::default();
+        commands.push(1, shot_seen_at(500));
+
+        commands.advance(100);
+
+        assert_eq!(commands.inputs[&1].rewind, 0);
+    }
+
+    #[test]
+    fn missing_seen_tick_gives_no_rewind() {
+        let mut commands = Commands::default();
+        commands.push(1, shot_seen_at(0));
+
+        commands.advance(100);
+
+        assert_eq!(commands.inputs[&1].rewind, 0);
+    }
+
+    #[test]
+    fn publisher_bumps_only_the_touched_chunk() {
+        let mut state = State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]);
+        state.map.tiles[0] = Tile::Brick;
+        let mut publisher = Publisher::new(&state);
+        let acks = BTreeMap::new();
+
+        let before = publisher.publish(&state, &acks);
+        state.map.tiles[0] = Tile::Empty;
+        let after = publisher.publish(&state, &acks);
+
+        assert_eq!(after.chunk_versions[0], before.chunk_versions[0] + 1);
+        assert_eq!(after.chunk_versions[1..], before.chunk_versions[1..]);
+        assert_eq!(after.tiles[0], Tile::Empty);
+    }
+
+    #[test]
+    fn publisher_shares_the_map_while_it_does_not_change() {
+        let state = State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]);
+        let mut publisher = Publisher::new(&state);
+        let acks = BTreeMap::new();
+
+        let first = publisher.publish(&state, &acks);
+        let second = publisher.publish(&state, &acks);
+
+        assert!(Arc::ptr_eq(&first.tiles, &second.tiles));
+        assert!(Arc::ptr_eq(&first.chunk_versions, &second.chunk_versions));
+    }
+
+    #[test]
+    fn publisher_refreshes_ranking_when_a_player_joins() {
+        let mut state = State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]);
+        state.tick = 1;
+        let mut publisher = Publisher::new(&state);
+        state.add_tank(5);
+
+        let world = publisher.publish(&state, &BTreeMap::new());
+
+        assert_eq!(world.ranking.places[&5].place, 1);
+    }
+
+    #[tokio::test]
+    async fn crowd_of_senders_is_not_held_until_the_next_tick() {
+        let (events, inbox) = mpsc::channel(8);
+        let (worlds, mut published) = watch::channel(Arc::new(World::default()));
+        let state = State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]);
+        tokio::spawn(run(state, inbox, worlds));
+        published.changed().await.unwrap();
+
+        let before = published.borrow_and_update().tick;
+        for sequence in 1..=10_000 {
+            let event = Event::Input(1, command(sequence, Direction::Right));
+            assert!(events.send(event).await.is_ok());
+        }
+        let ticks = published.borrow_and_update().tick - before;
+
+        assert!(ticks < 100, "{ticks} ticks passed");
+    }
+
+    fn times(millis: impl IntoIterator<Item = u64>) -> TickTimes {
+        let mut times = TickTimes::default();
+        for value in millis {
+            times.record(Duration::from_millis(value));
+        }
+        times
+    }
+
+    #[test]
+    fn summary_picks_median_p99_and_max() {
+        let mut times = times((1..=100).rev());
+
+        let summary = times.summarize(Duration::from_millis(33));
+
+        assert_eq!(summary.median, Duration::from_millis(50));
+        assert_eq!(summary.p99, Duration::from_millis(99));
+        assert_eq!(summary.max, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn summary_counts_ticks_over_budget() {
+        let mut times = times([1, 2, 40, 3, 50]);
+
+        let summary = times.summarize(Duration::from_millis(33));
+
+        assert_eq!(summary.late, 2);
+    }
+
+    #[test]
+    fn summary_starts_a_new_window() {
+        let mut times = times([5, 6, 7]);
+
+        times.summarize(Duration::from_millis(33));
+
+        assert!(times.samples.is_empty());
+    }
+
+    #[test]
+    fn single_sample_is_every_percentile() {
+        let mut times = times([7]);
+
+        let summary = times.summarize(Duration::from_millis(33));
+
+        assert_eq!(summary.median, Duration::from_millis(7));
+        assert_eq!(summary.p99, Duration::from_millis(7));
+        assert_eq!(summary.max, Duration::from_millis(7));
+    }
+
+    #[test]
+    fn players_do_not_share_queues() {
+        let mut commands = Commands::default();
+        commands.push(1, command(5, Direction::Up));
+        commands.push(2, command(9, Direction::Down));
+
+        commands.advance(0);
+
+        assert_eq!(commands.acks[&1], 5);
+        assert_eq!(commands.acks[&2], 9);
+    }
+
+    #[test]
+    fn player_who_left_is_forgotten() {
+        let mut commands = Commands::default();
+        commands.push(1, command(1, Direction::Up));
+        commands.advance(0);
+
+        commands.forget(1);
+
+        assert!(commands.inputs.is_empty());
+        assert!(commands.acks.is_empty());
+        assert!(commands.queues.is_empty());
+    }
+}

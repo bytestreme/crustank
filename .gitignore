@@ -1,0 +1,6 @@
+/target
+/.idea
+/client/pkg
+/.venv
+__pycache__/
+/gym/nets

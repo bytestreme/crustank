@@ -1,0 +1,116 @@
+mod arena;
+
+use crustank_pilot::{ACTIONS, DECISION_TICKS, observation::OBSERVATION};
+use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
+use pyo3::{exceptions::PyValueError, prelude::*};
+
+use crate::arena::{Arenas, DISCOUNT, Plan, Report, Role, WORLD_TILES};
+
+type Step<'py> = (
+    Bound<'py, PyArray2<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<u8>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<bool>>,
+);
+
+#[pyclass(name = "Arenas")]
+struct PyArenas(Arenas);
+
+#[pymethods]
+impl PyArenas {
+    #[new]
+    #[pyo3(signature = (plans, seed = 0, death = 1.0))]
+    fn new(plans: Vec<(i32, Vec<String>)>, seed: u64, death: f32) -> PyResult<Self> {
+        if plans.is_empty() {
+            return Err(PyValueError::new_err("need at least one arena"));
+        }
+        let plans = plans
+            .iter()
+            .map(|(size, roles)| plan(*size, roles))
+            .collect::<PyResult<Vec<Plan>>>()?;
+        Ok(Self(Arenas::new(plans, seed, death)))
+    }
+
+    fn observations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        PyArray1::from_vec(py, self.0.observations()).reshape([self.0.outside(), OBSERVATION])
+    }
+
+    fn step<'py>(
+        &mut self,
+        py: Python<'py>,
+        actions: PyReadonlyArray1<'py, u8>,
+    ) -> PyResult<Step<'py>> {
+        if actions.len() != self.0.outside() {
+            return Err(PyValueError::new_err(format!(
+                "need {} actions, got {}",
+                self.0.outside(),
+                actions.len()
+            )));
+        }
+        let actions = actions.as_slice()?;
+        if let Some(wrong) = actions.iter().find(|&&action| action >= ACTIONS) {
+            return Err(PyValueError::new_err(format!(
+                "action must be below {ACTIONS}, got {wrong}"
+            )));
+        }
+
+        let reports = self.0.step(actions);
+        Ok((
+            self.observations(py)?,
+            PyArray1::from_iter(py, reports.iter().map(|one| one.reward)),
+            PyArray1::from_iter(py, reports.iter().map(|one| one.kills)),
+            flags(py, &reports, |one| one.alive),
+            flags(py, &reports, |one| one.died),
+            flags(py, &reports, |one| one.steered),
+        ))
+    }
+
+    fn refresh<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        self.0.refresh();
+        self.observations(py)
+    }
+
+    fn totals<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<u32>>> {
+        let totals = self.0.totals();
+        PyArray1::from_slice(py, totals.as_flattened()).reshape([totals.len(), 2])
+    }
+}
+
+fn flags<'py>(
+    py: Python<'py>,
+    reports: &[Report],
+    flag: impl Fn(&Report) -> bool,
+) -> Bound<'py, PyArray1<bool>> {
+    PyArray1::from_iter(py, reports.iter().map(flag))
+}
+
+fn plan(size: i32, roles: &[String]) -> PyResult<Plan> {
+    if roles.is_empty() || !WORLD_TILES.contains(&size) {
+        return Err(PyValueError::new_err(format!(
+            "arena needs tanks and {WORLD_TILES:?} tiles, got {} tanks on {size} tiles",
+            roles.len()
+        )));
+    }
+    let roles = roles
+        .iter()
+        .map(|name| {
+            Role::parse(name).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "role must be outside, still, wanderer or hunter, got {name}"
+                ))
+            })
+        })
+        .collect::<PyResult<Vec<Role>>>()?;
+    Ok(Plan { size, roles })
+}
+
+#[pymodule]
+fn crustank(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("ACTIONS", ACTIONS)?;
+    module.add("OBSERVATION", OBSERVATION)?;
+    module.add("DECISION_TICKS", DECISION_TICKS)?;
+    module.add("DISCOUNT", DISCOUNT)?;
+    module.add_class::<PyArenas>()
+}

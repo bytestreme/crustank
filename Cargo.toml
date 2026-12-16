@@ -1,0 +1,4 @@
+[workspace]
+resolver = "3"
+members = ["bots", "core", "gym", "pilot", "protocol", "server", "wasm"]
+default-members = ["bots", "core", "pilot", "protocol", "server", "wasm"]
