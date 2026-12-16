@@ -92,9 +92,10 @@ What individual changes gave. Each was measured right before and right after it 
 | Confirmations inside the update, not as separate messages | server CPU, 1,000 bots | 145% | 100% |
 | Grid lookup instead of scanning all tanks | tick, 4,000 bots | 8.6 ms | 4.9 ms |
 | Reading the input queue as it fills, not once per tick | updates per client, 6,000 bots | 3/s | 30/s |
-| A 1 KB read buffer per connection instead of the library's 128 KB | server CPU, 4,000 bots, Linux VM | 264% | 191% |
-| the same | server memory | 555 MB | 44 MB |
-| Sending every update at once (`TCP_NODELAY`) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
+| A 1 KB read buffer per connection instead of the library's 128 KB ([#1](https://github.com/bytestreme/crustank/issues/1)) | server CPU, 4,000 bots, Linux VM | 264% | 191% |
+| the same ([#1](https://github.com/bytestreme/crustank/issues/1)) | server memory | 555 MB | 44 MB |
+| Sending every update at once, `TCP_NODELAY` ([#6](https://github.com/bytestreme/crustank/issues/6)) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
+| Room for 4,096 waiting connections instead of 128 ([#8](https://github.com/bytestreme/crustank/issues/8)) | 4,000 players connect at once, the last one is in | 2.3–4.2 s | 0.08 s |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
