@@ -119,6 +119,31 @@ class UpdateTest(unittest.TestCase):
         self.assertGreater(favourite, 0.27)
         self.assertLess(favourite, 0.45)
 
+    def test_sample_left_over_from_the_last_batch_does_no_harm(self):
+        torch.manual_seed(1)
+        net = Net(4, 4, width=32)
+        optimizer = torch.optim.Adam(net.parameters(), lr=3e-3)
+        count = 257
+        seen = torch.rand(count, 4)
+        with torch.no_grad():
+            chances, values = net(seen)
+        actions = sample(chances)
+        update(
+            net,
+            optimizer,
+            Batch(
+                seen,
+                actions,
+                chance_of(chances, actions),
+                torch.rand(count),
+                values + 1,
+                torch.ones(count, dtype=torch.bool),
+            ),
+            Settings(discount=0.99, epochs=1, minibatch=256),
+        )
+        for weight in net.parameters():
+            self.assertTrue(weight.isfinite().all())
+
     def test_steps_without_the_wheel_do_not_teach_actions(self):
         torch.manual_seed(1)
         net = Net(4, 4, width=32)
