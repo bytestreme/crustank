@@ -6,7 +6,7 @@ Multiplayer tanks in the browser. The server, the game rules and the bots are wr
 
 - One world for everyone, up to 1024×1024 tiles, 30 ticks per second.
 - The same rules crate runs on the server, in the browser as WebAssembly, inside the bots and as a Python module for training.
-- 4,000 connections on a laptop: the median tick takes 2.3 ms out of the 33 ms available.
+- 4,000 connections on a laptop: the median tick takes 1.3 ms out of the 33 ms available.
 - In a battle with scripted A* bots, the network makes 2.9 kills per death and they make 0.5.
 
 ## Run it
@@ -74,15 +74,14 @@ To see what each part does, add an artificial delay and switch the parts off one
 
 ## Load
 
-Release build on an Apple M3 Pro with 12 cores, world of 256×256 tiles, bots on the same machine:
+Release build in a Linux VM on an Apple M3 Pro, world of 256×256 tiles, players over WebSocket. The server has 4 cores, the bots run on other cores of the same machine. Average of three runs:
 
 | | 1,000 connections | 4,000 connections |
 | --- | --- | --- |
-| Tick, median | 0.39 ms | 2.3 ms |
-| Tick, p99 | 0.7–2.1 ms | 4–7 ms |
-| Late ticks | 0 | 0 |
-| Server CPU (100% is one core) | 90% | 321% |
-| Memory | 63 MB | 271 MB |
+| Tick, median | 0.8 ms | 1.3 ms |
+| Tick, p99 | 1.2 ms | 1.7 ms |
+| Server CPU (100% is one core) | 85% | 195% |
+| Memory | 14 MB | 46 MB |
 | Traffic to each client | 5.4 KB/s | 15 KB/s |
 
 What individual changes gave. Each was measured right before and right after it was made, and the game has changed since, so the numbers do not add up to the table above.
@@ -163,6 +162,8 @@ cargo run --release -p crustank-bots -- 1000
 ```
 
 The server prints tick times and traffic every five seconds, the bots print the pauses between updates.
+
+On macOS stay at about a thousand bots: its loopback interface has a short queue and drops packets above that ([#19](https://github.com/bytestreme/crustank/issues/19)). On Linux use `bench/load.sh tokio 4000`.
 
 ## The neural network
 
