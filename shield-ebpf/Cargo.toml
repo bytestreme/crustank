@@ -1,0 +1,11 @@
+[package]
+name = "crustank-shield-ebpf"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "shield"
+path = "src/main.rs"
+
+[target.'cfg(target_arch = "bpf")'.dependencies]
+aya-ebpf = "0.3.0"
