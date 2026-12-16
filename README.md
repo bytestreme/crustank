@@ -13,17 +13,10 @@ Multiplayer tanks in the browser. The server, the game rules and the bots are wr
 
 ## Run it
 
-You need Rust (built with 1.100), Python 3 to serve the page, and the WebAssembly tools:
+You need Rust (built with 1.100), Node.js 22.12 or newer, and [wasm-pack](https://github.com/wasm-bindgen/wasm-pack), which builds the part of the page written in Rust:
 
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
-```
-
-Build the browser part once, and again after every change in `core` or `wasm`:
-
-```bash
-./wasm/build.sh
+cargo install wasm-pack --locked
 ```
 
 Start the server:
@@ -32,13 +25,15 @@ Start the server:
 WORLD=64 cargo run --release -p crustank-server
 ```
 
-Serve the page from a second terminal:
+Start the page from a second terminal:
 
 ```bash
-python3 -m http.server 8080 --bind 127.0.0.1 --directory client
+cd client
+npm ci
+npm run dev
 ```
 
-Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page loads PixiJS and protobuf.js from a CDN, so it needs internet access.
+Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page reloads by itself when you change it. After a change in `core` or `wasm` run `npm run wasm`. `npm run build` puts a page ready for any web server into `client/dist`.
 
 Add five opponents from a third terminal:
 
@@ -303,7 +298,7 @@ Training keeps snapshots along the way, more often at the start. The picture abo
 | `proto`, `protocol` | message schema and the Rust types generated from it |
 | `server` | WebSocket and WebTransport server, game loop |
 | `wasm` | `core` for the browser |
-| `client` | the page: PixiJS, plain JavaScript |
+| `client` | the page: PixiJS, plain JavaScript, built with Vite |
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |
 | `shield`, `shield-ebpf` | flood protection: the loader and the program for the kernel |
