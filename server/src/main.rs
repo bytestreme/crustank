@@ -1,25 +1,63 @@
+#[cfg(target_os = "linux")]
+mod bell;
+#[cfg(target_os = "linux")]
+mod client;
+#[cfg(target_os = "linux")]
+mod epoll;
+#[cfg(target_os = "linux")]
+mod event_loop;
 mod game;
+mod stats;
 mod view;
 mod wire;
 mod ws;
 
-use std::{env, sync::Arc};
+use std::{env, net::TcpListener, process};
 
-use axum::{Router, routing::get, serve::ListenerExt};
 use crustank_core::State;
 use socket2::SockRef;
-use tokio::{
-    net::TcpListener,
-    sync::{mpsc, watch},
-};
+
+use crate::game::Game;
 
 const DEFAULT_WORLD: i32 = 128;
 const DEFAULT_SEED: u64 = 1;
 const DEFAULT_PORT: u16 = 3000;
 const ACCEPT_QUEUE: i32 = 4096;
+const READ_BUFFER: usize = 1024;
 
-#[tokio::main]
-async fn main() {
+#[derive(Debug, Clone, Copy)]
+enum Transport {
+    Tokio,
+    #[cfg(target_os = "linux")]
+    Epoll,
+}
+
+impl Transport {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "tokio" => Some(Self::Tokio),
+            #[cfg(target_os = "linux")]
+            "epoll" => Some(Self::Epoll),
+            _ => None,
+        }
+    }
+
+    fn serve(self, listener: TcpListener, game: Game, field_tiles: u32) {
+        match self {
+            Self::Tokio => ws::serve(listener, game, field_tiles),
+            #[cfg(target_os = "linux")]
+            Self::Epoll => event_loop::serve(listener, game, field_tiles, epoll::run),
+        }
+    }
+}
+
+fn main() {
+    let name = env::var("TRANSPORT").unwrap_or_else(|_| "tokio".to_string());
+    let Some(transport) = Transport::named(&name) else {
+        eprintln!("unknown transport {name}: use tokio, or epoll on Linux");
+        process::exit(2);
+    };
+
     let world = world();
     let field_tiles = world.map.size as u32;
     println!(
@@ -27,28 +65,18 @@ async fn main() {
         world.spawns.len()
     );
 
-    let (worlds, _) = watch::channel(Arc::new(view::World::default()));
-    let (events, events_inbox) = mpsc::channel(1024);
-    tokio::spawn(game::run(world, events_inbox, worlds.clone()));
-
-    let state = Arc::new(ws::AppState::new(field_tiles, worlds, events));
-    tokio::spawn(ws::report(Arc::clone(&state)));
-    let app = Router::new()
-        .route("/ws", get(ws::handler))
-        .with_state(state);
-
     let port = env::var("PORT")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_PORT);
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     SockRef::from(&listener).listen(ACCEPT_QUEUE).unwrap();
-    println!("listening on ws://{}/ws", listener.local_addr().unwrap());
+    println!(
+        "listening on ws://{}/ws, transport {name}",
+        listener.local_addr().unwrap()
+    );
 
-    let listener = listener.tap_io(|stream| {
-        let _ = stream.set_nodelay(true);
-    });
-    axum::serve(listener, app).await.unwrap();
+    transport.serve(listener, Game::new(world), field_tiles);
 }
 
 fn world() -> State {
@@ -67,4 +95,211 @@ fn world() -> State {
 fn world_size(text: &str) -> i32 {
     let size = text.parse().unwrap_or(DEFAULT_WORLD);
     size.clamp(16, 1024) / 2 * 2
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{SocketAddr, TcpStream},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use crustank_core::Map;
+    use crustank_protocol::{
+        ClientMessage, Delta, Direction, Input, ServerMessage, Welcome, client_message,
+        server_message::Kind,
+    };
+    use prost::Message as _;
+    use tungstenite::{Message, WebSocket, client};
+
+    use super::*;
+
+    const SIZE: u32 = 64;
+
+    fn transports() -> Vec<Transport> {
+        ["tokio", "epoll"]
+            .into_iter()
+            .filter_map(Transport::named)
+            .collect()
+    }
+
+    fn start(transport: Transport) -> SocketAddr {
+        let world = State::with_map(Map::empty(SIZE as i32), vec![(0, 0), (64, 64)]);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE));
+        address
+    }
+
+    struct Player {
+        socket: WebSocket<TcpStream>,
+        welcome: Welcome,
+    }
+
+    impl Player {
+        fn join(address: SocketAddr) -> Self {
+            let stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (mut socket, _) = client(format!("ws://{address}/ws"), stream).unwrap();
+            let Some(Kind::Welcome(welcome)) = receive(&mut socket) else {
+                panic!("welcome comes first");
+            };
+            Self { socket, welcome }
+        }
+
+        fn id(&self) -> u32 {
+            self.welcome.id
+        }
+
+        fn drive(&mut self, direction: Direction, sequence: u32) {
+            let input = Input {
+                direction: Some(direction as i32),
+                fire: false,
+                sequence,
+                seen_tick: 0,
+            };
+            let message = ClientMessage {
+                kind: Some(client_message::Kind::Input(input)),
+            };
+            let bytes = message.encode_to_vec();
+            self.socket.send(Message::Binary(bytes.into())).unwrap();
+        }
+
+        fn wait_for(&mut self, what: impl Fn(&Delta) -> bool) -> Delta {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Some(Kind::Delta(delta)) = receive(&mut self.socket)
+                    && what(&delta)
+                {
+                    return delta;
+                }
+            }
+            panic!("did not see it in time");
+        }
+
+        fn wait_for_tank(&mut self, id: u32) {
+            self.wait_for(|delta| delta.tanks.iter().any(|tank| tank.id == id));
+        }
+    }
+
+    fn receive(socket: &mut WebSocket<TcpStream>) -> Option<Kind> {
+        match socket.read().unwrap() {
+            Message::Binary(bytes) => ServerMessage::decode(bytes).unwrap().kind,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn player_is_welcomed_and_sees_own_tank() {
+        for transport in transports() {
+            let mut player = Player::join(start(transport));
+
+            assert_eq!(player.welcome.field_tiles, SIZE, "{transport:?}");
+            player.wait_for_tank(player.id());
+        }
+    }
+
+    #[test]
+    fn command_is_confirmed_and_moves_the_tank() {
+        for transport in transports() {
+            let mut player = Player::join(start(transport));
+            let id = player.id();
+            player.wait_for_tank(id);
+
+            player.drive(Direction::Right, 41);
+
+            let delta = player.wait_for(|delta| delta.ack == 41);
+            assert!(
+                delta.tanks.iter().any(|tank| tank.id == id),
+                "{transport:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn players_see_each_other_come_and_go() {
+        for transport in transports() {
+            let address = start(transport);
+            let mut first = Player::join(address);
+            let second = Player::join(address);
+            let id = second.id();
+
+            first.wait_for_tank(id);
+            drop(second);
+
+            first.wait_for(|delta| delta.gone_tanks.contains(&id));
+        }
+    }
+
+    #[test]
+    fn leaderboard_lists_the_player() {
+        for transport in transports() {
+            let mut player = Player::join(start(transport));
+            let deadline = Instant::now() + Duration::from_secs(5);
+
+            let board = loop {
+                assert!(Instant::now() < deadline, "{transport:?}");
+                if let Some(Kind::Leaderboard(board)) = receive(&mut player.socket) {
+                    break board;
+                }
+            };
+
+            assert_eq!(board.own.unwrap().id, player.id(), "{transport:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_game_path_is_served() {
+        for transport in transports() {
+            let address = start(transport);
+            let stream = TcpStream::connect(address).unwrap();
+
+            let refused = client(format!("ws://{address}/other"), stream);
+
+            assert!(refused.is_err(), "{transport:?}");
+        }
+    }
+
+    #[test]
+    fn handshake_may_arrive_in_pieces() {
+        for transport in transports() {
+            let address = start(transport);
+            let mut stream = TcpStream::connect(address).unwrap();
+            let request = format!(
+                "GET /ws HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            );
+            let (start, end) = request.split_at(50);
+
+            stream.write_all(start.as_bytes()).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            stream.write_all(end.as_bytes()).unwrap();
+
+            let mut answer = [0; 12];
+            stream.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, b"HTTP/1.1 101", "{transport:?}");
+        }
+    }
+
+    #[test]
+    fn player_who_does_not_read_does_not_hold_others() {
+        for transport in transports() {
+            let address = start(transport);
+            let mut silent = Player::join(address);
+            let mut player = Player::join(address);
+            let first = player.wait_for(|_| true).tick;
+
+            for sequence in 1..=60 {
+                silent.drive(Direction::Right, sequence);
+            }
+            let started = Instant::now();
+            player.wait_for(|delta| delta.tick >= first + 30);
+
+            assert!(started.elapsed() < Duration::from_secs(2), "{transport:?}");
+        }
+    }
 }

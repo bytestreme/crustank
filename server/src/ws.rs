@@ -1,17 +1,21 @@
+use std::{
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
+
 use axum::{
+    Router,
     body::Bytes,
     extract::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     response::Response,
-};
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
+    routing::get,
+    serve::ListenerExt,
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -19,79 +23,99 @@ use tokio::{
 };
 
 use crate::{
-    game::Event,
-    view::{Known, World},
+    READ_BUFFER,
+    game::{Event, Game, TICK},
+    stats::{REPORT, Stats},
+    view::{Viewer, World},
     wire,
 };
 
-const REPORT_SECONDS: u64 = 5;
-const READ_BUFFER: usize = 1024;
+const EVENT_BATCH: usize = 1024;
 
-pub struct AppState {
-    next_id: Mutex<u32>,
+struct AppState {
+    last_id: AtomicU32,
     field_tiles: u32,
     worlds: watch::Sender<Arc<World>>,
     events: mpsc::Sender<Event>,
-    clients: AtomicU64,
-    sent_bytes: AtomicU64,
-    sent_messages: AtomicU64,
+    stats: Stats,
 }
 
-impl AppState {
-    pub fn new(
-        field_tiles: u32,
-        worlds: watch::Sender<Arc<World>>,
-        events: mpsc::Sender<Event>,
-    ) -> Self {
-        Self {
-            next_id: Mutex::new(0),
-            field_tiles,
-            worlds,
-            events,
-            clients: AtomicU64::new(0),
-            sent_bytes: AtomicU64::new(0),
-            sent_messages: AtomicU64::new(0),
+#[tokio::main]
+pub async fn serve(listener: TcpListener, game: Game, field_tiles: u32) {
+    let (worlds, _) = watch::channel(Arc::new(World::default()));
+    let (events, inbox) = mpsc::channel(EVENT_BATCH);
+    tokio::spawn(play(game, inbox, worlds.clone()));
+
+    let state = Arc::new(AppState {
+        last_id: AtomicU32::new(0),
+        field_tiles,
+        worlds,
+        events,
+        stats: Stats::default(),
+    });
+    tokio::spawn(report(Arc::clone(&state)));
+    let app = Router::new().route("/ws", get(handler)).with_state(state);
+
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener)
+        .unwrap()
+        .tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        });
+    axum::serve(listener, app).await.unwrap();
+}
+
+async fn play(
+    mut game: Game,
+    mut events: mpsc::Receiver<Event>,
+    worlds: watch::Sender<Arc<World>>,
+) {
+    let mut ticker = interval(TICK);
+    let mut batch = Vec::with_capacity(EVENT_BATCH);
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = ticker.tick() => {
+                worlds.send_replace(game.tick());
+            }
+            count = events.recv_many(&mut batch, EVENT_BATCH) => {
+                if count == 0 {
+                    break;
+                }
+                for event in batch.drain(..) {
+                    game.apply(event);
+                }
+            }
         }
     }
 }
 
-pub async fn handler(upgrade: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
+async fn report(state: Arc<AppState>) {
+    let mut ticker = interval(REPORT);
+
+    loop {
+        ticker.tick().await;
+        state.stats.report();
+    }
+}
+
+async fn handler(upgrade: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
     upgrade
         .read_buffer_size(READ_BUFFER)
         .on_upgrade(move |socket| connection(socket, state))
 }
 
-pub async fn report(state: Arc<AppState>) {
-    let mut ticker = interval(Duration::from_secs(REPORT_SECONDS));
-
-    loop {
-        ticker.tick().await;
-        let bytes = state.sent_bytes.swap(0, Ordering::Relaxed);
-        let messages = state.sent_messages.swap(0, Ordering::Relaxed);
-        let clients = state.clients.load(Ordering::Relaxed);
-        if let (Some(bytes), Some(messages)) =
-            (bytes.checked_div(clients), messages.checked_div(clients))
-        {
-            println!(
-                "net: {clients} clients, {} B/s and {} msg/s per client",
-                bytes / REPORT_SECONDS,
-                messages / REPORT_SECONDS,
-            );
-        }
-    }
-}
-
 async fn connection(mut socket: WebSocket, state: Arc<AppState>) {
-    let id = next_id(&state.next_id);
+    let id = state.last_id.fetch_add(1, Ordering::Relaxed) + 1;
     if !send(&mut socket, &state, wire::welcome(id, state.field_tiles)).await {
         return;
     }
     println!("player {id} connected");
-    state.clients.fetch_add(1, Ordering::Relaxed);
+    state.stats.connected();
     let _ = state.events.send(Event::Join(id)).await;
     let mut worlds = state.worlds.subscribe();
-    let mut known = Known::default();
-    let mut sent_ranking = None;
+    let mut viewer = Viewer::new(id);
 
     loop {
         tokio::select! {
@@ -110,39 +134,64 @@ async fn connection(mut socket: WebSocket, state: Arc<AppState>) {
                 }
                 let world = Arc::clone(&worlds.borrow_and_update());
 
-                if let Some(delta) = known.delta(&world, id)
-                    && !send(&mut socket, &state, wire::delta(delta)).await
+                if let Some(delta) = viewer.delta(&world)
+                    && !send(&mut socket, &state, delta).await
                 {
                     break;
                 }
-
-                if sent_ranking != Some(world.ranking.version)
-                    && world.ranking.places.contains_key(&id)
+                if let Some(board) = viewer.leaderboard(&world)
+                    && !send(&mut socket, &state, board).await
                 {
-                    if !send(&mut socket, &state, wire::leaderboard(&world.ranking, id)).await {
-                        break;
-                    }
-                    sent_ranking = Some(world.ranking.version);
+                    break;
                 }
             }
         }
     }
 
-    state.clients.fetch_sub(1, Ordering::Relaxed);
+    state.stats.disconnected();
     let _ = state.events.send(Event::Leave(id)).await;
     println!("player {id} disconnected");
 }
 
 async fn send(socket: &mut WebSocket, state: &AppState, bytes: Bytes) -> bool {
-    state
-        .sent_bytes
-        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-    state.sent_messages.fetch_add(1, Ordering::Relaxed);
+    state.stats.sent(bytes.len());
     socket.send(Message::Binary(bytes)).await.is_ok()
 }
 
-fn next_id(next_id: &Mutex<u32>) -> u32 {
-    let mut id = next_id.lock().unwrap();
-    *id += 1;
-    *id
+#[cfg(test)]
+mod tests {
+    use crustank_core::{Direction, Input, Map, State};
+
+    use super::*;
+    use crate::game::Command;
+
+    #[tokio::test]
+    async fn crowd_of_senders_is_not_held_until_the_next_tick() {
+        let (events, inbox) = mpsc::channel(8);
+        let (worlds, mut published) = watch::channel(Arc::new(World::default()));
+        let game = Game::new(State::with_map(Map::empty(64), vec![(0, 0)]));
+        tokio::spawn(play(game, inbox, worlds));
+        published.changed().await.unwrap();
+
+        let before = published.borrow_and_update().tick;
+        for sequence in 1..=10_000 {
+            let input = Input {
+                direction: Some(Direction::Right),
+                fire: false,
+                rewind: 0,
+            };
+            let event = Event::Input(
+                1,
+                Command {
+                    sequence,
+                    seen_tick: 0,
+                    input,
+                },
+            );
+            assert!(events.send(event).await.is_ok());
+        }
+        let ticks = published.borrow_and_update().tick - before;
+
+        assert!(ticks < 100, "{ticks} ticks passed");
+    }
 }

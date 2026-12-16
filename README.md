@@ -51,7 +51,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but ignores what the server sends; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED` and `PORT`. If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, or `epoll`). If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
 
 ## How it works
 
@@ -97,6 +97,25 @@ What individual changes gave. Each was measured right before and right after it 
 | Sending every update at once, `TCP_NODELAY` ([#6](https://github.com/bytestreme/crustank/issues/6)) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
 | Room for 4,096 waiting connections instead of 128 ([#8](https://github.com/bytestreme/crustank/issues/8)) | 4,000 players connect at once, the last one is in | 2.3–4.2 s | 0.08 s |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
+
+### tokio and a hand-written loop
+
+With `TRANSPORT=epoll` the server works without tokio ([#3](https://github.com/bytestreme/crustank/issues/3)). Every thread has its own loop on epoll, a player stays on one thread for good, and the game has a thread of its own. The game, the protocol and the WebSocket library are the same in both.
+
+Linux VM, 4 cores for the server, bots on other cores, average of four runs:
+
+| | tokio | epoll |
+| --- | --- | --- |
+| Server CPU, 1,000 bots | 82% | 66% |
+| Server CPU, 4,000 bots | 198% | 160% |
+| `futex` calls a second, 4,000 bots | 126,000 | about 30 |
+| `recvfrom` and `sendto` calls a second, 4,000 bots | 240,000 | 240,000 |
+
+The gain comes from threads that no longer wake each other. Reads and writes stay the same: one call for every message.
+
+`bench/load.sh epoll 4000` repeats the measurement on a Linux machine with ten cores.
+
+### Repeat it
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
 
@@ -163,6 +182,7 @@ On the laptop above, five million decisions take a minute and a half, and the re
 | `client` | the page: PixiJS, plain JavaScript |
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |
+| `bench` | load test for Linux |
 | `gym` | training: Python module in Rust, PPO, tournament |
 
 ## Tests
