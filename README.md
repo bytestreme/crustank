@@ -2,6 +2,8 @@
 
 Multiplayer tanks in the browser. The server, the game rules and the bots are written in Rust. One of the bots is a neural network trained from scratch in this repository.
 
+**[Play it in the browser](https://164-92-195-97.sslip.io)** against bots with a neural network. Arrow keys move the tank, space fires. The server is in Frankfurt.
+
 ![A battle recorded in the browser](docs/battle.gif)
 
 - One world for everyone, up to 1024×1024 tiles, 30 ticks per second.
