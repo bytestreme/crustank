@@ -108,6 +108,7 @@ pub struct Viewer {
     id: u32,
     known: Known,
     sent_ranking: Option<u64>,
+    is_spectator: bool,
 }
 
 impl Viewer {
@@ -116,7 +117,20 @@ impl Viewer {
             id,
             known: Known::default(),
             sent_ranking: None,
+            is_spectator: false,
         }
+    }
+
+    pub fn of_everything(field: i32) -> Self {
+        let mut viewer = Self::new(0);
+        viewer.known.area = Some(Area {
+            left: 0,
+            top: 0,
+            right: field,
+            bottom: field,
+        });
+        viewer.is_spectator = true;
+        viewer
     }
 
     pub fn delta(&mut self, world: &World) -> Option<Bytes> {
@@ -133,7 +147,8 @@ impl Viewer {
 
     pub fn leaderboard(&mut self, world: &World) -> Option<Bytes> {
         let ranking = &world.ranking;
-        if self.sent_ranking == Some(ranking.version) || !ranking.places.contains_key(&self.id) {
+        let is_ranked = self.is_spectator || ranking.places.contains_key(&self.id);
+        if self.sent_ranking == Some(ranking.version) || !is_ranked {
             return None;
         }
         self.sent_ranking = Some(ranking.version);
@@ -422,6 +437,25 @@ mod tests {
         assert!(second.chunks.is_empty());
         assert_eq!(third.chunks.len(), 1);
         assert_eq!(third.chunks[0].index as usize, changed);
+    }
+
+    #[test]
+    fn spectator_sees_the_whole_big_world_and_the_board() {
+        let far = (SIZE - 2) * TILE;
+        let mut world = world(vec![tank(1, 0, 0), tank(2, far, far)]);
+        world.ranking = Arc::new(Ranking::new(1, &BTreeMap::from([(1, 3), (2, 5)])));
+        let mut viewer = Viewer::of_everything(SIZE * TILE);
+
+        let snapshot = viewer.known.snapshot(&world, 0).unwrap();
+        let walls = viewer.known.walls(&world, 0).unwrap();
+
+        assert_eq!(snapshot.tanks.len(), 2);
+        assert_eq!(
+            walls.chunks.len(),
+            ((SIZE / CHUNK_TILES) * (SIZE / CHUNK_TILES)) as usize
+        );
+        assert!(viewer.leaderboard(&world).is_some());
+        assert!(viewer.leaderboard(&world).is_none());
     }
 
     #[test]

@@ -8,50 +8,98 @@ use std::{
 
 use axum::{
     Router,
+    body::Bytes,
     extract::State,
     http::{StatusCode, header::ACCESS_CONTROL_ALLOW_ORIGIN},
     response::{IntoResponse, Response},
     routing::get,
     serve::ListenerExt,
 };
+use crustank_core::TILE;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     time::interval,
 };
 
 use crate::{
-    game::{Event, Game, TICK},
+    game::{Command, Event, Game, TICK},
     stats::{REPORT, Stats},
-    view::World,
-    ws, wt,
+    view::{Viewer, World},
+    wire, ws, wt,
 };
 
 const EVENT_BATCH: usize = 1024;
+const SPECTATORS: usize = 100;
 
 pub struct Shared {
-    pub field_tiles: u32,
     pub worlds: watch::Sender<Arc<World>>,
-    pub events: mpsc::Sender<Event>,
     pub stats: Stats,
+    field_tiles: u32,
+    events: mpsc::Sender<Event>,
     last_id: AtomicU32,
+    spectators: Arc<Semaphore>,
     trust: Option<watch::Receiver<wt::Trust>>,
 }
 
-impl Shared {
-    pub fn next_id(&self) -> u32 {
-        self.last_id.fetch_add(1, Ordering::Relaxed) + 1
+pub struct Visit {
+    pub shared: Arc<Shared>,
+    id: u32,
+    spectator: Option<OwnedSemaphorePermit>,
+}
+
+impl Visit {
+    pub fn player(shared: Arc<Shared>) -> Self {
+        Self {
+            id: shared.last_id.fetch_add(1, Ordering::Relaxed) + 1,
+            spectator: None,
+            shared,
+        }
     }
 
-    pub async fn join(&self, id: u32) {
-        println!("player {id} connected");
-        self.stats.connected();
-        let _ = self.events.send(Event::Join(id)).await;
+    pub fn spectator(shared: Arc<Shared>) -> Option<Self> {
+        let place = Arc::clone(&shared.spectators).try_acquire_owned().ok()?;
+        Some(Self {
+            id: 0,
+            spectator: Some(place),
+            shared,
+        })
     }
 
-    pub async fn leave(&self, id: u32) {
-        self.stats.disconnected();
-        let _ = self.events.send(Event::Leave(id)).await;
-        println!("player {id} disconnected");
+    pub fn welcome(&self) -> Bytes {
+        match self.spectator {
+            Some(_) => wire::spectator_welcome(self.shared.field_tiles),
+            None => wire::welcome(self.id, self.shared.field_tiles),
+        }
+    }
+
+    pub fn viewer(&self) -> Viewer {
+        match self.spectator {
+            Some(_) => Viewer::of_everything(self.shared.field_tiles as i32 * TILE),
+            None => Viewer::new(self.id),
+        }
+    }
+
+    pub async fn begin(&self) {
+        self.shared.stats.connected();
+        if self.spectator.is_none() {
+            println!("player {} connected", self.id);
+            let _ = self.shared.events.send(Event::Join(self.id)).await;
+        }
+    }
+
+    pub async fn obey(&self, command: Command) {
+        if self.spectator.is_none() {
+            let event = Event::Input(self.id, command);
+            let _ = self.shared.events.send(event).await;
+        }
+    }
+
+    pub async fn end(self) {
+        self.shared.stats.disconnected();
+        if self.spectator.is_none() {
+            let _ = self.shared.events.send(Event::Leave(self.id)).await;
+            println!("player {} disconnected", self.id);
+        }
     }
 }
 
@@ -79,6 +127,7 @@ pub async fn serve(
         events,
         stats: Stats::default(),
         last_id: AtomicU32::new(0),
+        spectators: Arc::new(Semaphore::new(SPECTATORS)),
         trust: door.as_ref().map(wt::Door::trust),
     });
     tokio::spawn(report(Arc::clone(&shared)));
@@ -87,7 +136,8 @@ pub async fn serve(
     }
 
     let app = Router::new()
-        .route("/ws", get(ws::handler))
+        .route("/ws", get(ws::play))
+        .route("/watch", get(ws::watch))
         .route("/certificate", get(certificate))
         .with_state(shared);
     listener.set_nonblocking(true).unwrap();

@@ -19,7 +19,13 @@
 
     #field canvas {
       display: block;
+      max-width: calc(100vw - 260px);
+      max-height: calc(100vh - 190px);
       border: 1px solid #3a424a;
+    }
+
+    a {
+      color: #f2c14e;
     }
 
     #scores {
@@ -37,7 +43,7 @@
     <div id="field"></div>
     <ol id="scores"></ol>
   </div>
-  <p>Arrow keys to move, space to fire.</p>
+  <p><span id="keys">Arrow keys to move, space to fire. </span><a id="mode"></a></p>
   <script src="https://cdn.jsdelivr.net/npm/pixi.js@8.23.0/dist/pixi.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/protobufjs@8.8.1/dist/protobuf.min.js"></script>
   <script src="pkg/crustank_wasm.js"></script>

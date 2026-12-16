@@ -7,13 +7,16 @@ const PREDICT = PARAMS.get("predict") !== "0";
 const SMOOTH = PARAMS.get("smooth") !== "0";
 const REWIND = PARAMS.get("rewind") !== "0";
 const ONLY_WEBSOCKET = PARAMS.get("transport") === "websocket";
+const WATCH = PARAMS.has("watch");
 
-const SCALE = 3;
+const LARGEST_SCALE = 3;
+const LARGEST_CANVAS = 3072;
 const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
 const REPEATED_INPUTS = 16;
 const WEBTRANSPORT_PATIENCE_MS = 3000;
 
+let SCALE = LARGEST_SCALE;
 let TILE = 0;
 let FIELD_TILES = 0;
 let TANK_SIZE = 0;
@@ -45,6 +48,16 @@ const TILE_CONCRETE = 2;
 
 const MY_COLORS = { tracks: 0x8a6a1f, hull: 0xf2c14e };
 const OTHER_COLORS = { tracks: 0x4f6b3a, hull: 0x8fbf5a };
+const WATCHED_COLORS = [
+  { tracks: 0x8a6a1f, hull: 0xf2c14e },
+  { tracks: 0x7d3029, hull: 0xe2705f },
+  { tracks: 0x2f5d7a, hull: 0x62b0e0 },
+  { tracks: 0x4f6b3a, hull: 0x8fbf5a },
+  { tracks: 0x5d417a, hull: 0xb48ae0 },
+  { tracks: 0x7a5330, hull: 0xe09a5a },
+  { tracks: 0x2b6b62, hull: 0x58c4b4 },
+  { tracks: 0x7a3a5e, hull: 0xe07ab0 },
+];
 
 const statusEl = document.getElementById("status");
 const infoEl = document.getElementById("info");
@@ -58,6 +71,8 @@ const wallChunks = new Map();
 const bulletsLayer = new PIXI.Graphics();
 const tanksLayer = new PIXI.Container();
 const tankViews = new Map();
+const labelsLayer = new PIXI.Container();
+const labels = new Map();
 
 const held = [];
 const pending = [];
@@ -83,7 +98,22 @@ let Leaderboard = null;
 
 start();
 
+function otherMode() {
+  const params = new URLSearchParams(location.search);
+  if (WATCH) {
+    params.delete("watch");
+  } else {
+    params.set("watch", "");
+  }
+  const query = params.toString().replace("watch=", "watch");
+  return query === "" ? location.pathname : `?${query}`;
+}
+
 async function start() {
+  const modeEl = document.getElementById("mode");
+  modeEl.href = otherMode();
+  modeEl.textContent = WATCH ? "Play" : "Watch the whole map";
+  document.getElementById("keys").hidden = WATCH;
   await wasm_bindgen();
   TILE = wasm_bindgen.tile();
   TANK_SIZE = wasm_bindgen.tank_size();
@@ -93,7 +123,7 @@ async function start() {
 
   await app.init({ background: 0x1d2226 });
   fieldEl.append(app.canvas);
-  world.addChild(wallsLayer, bulletsLayer, tanksLayer);
+  world.addChild(wallsLayer, bulletsLayer, tanksLayer, labelsLayer);
   app.stage.addChild(world);
 
   const schema = await protobuf.load("crustank.proto");
@@ -123,7 +153,7 @@ function showDisconnected() {
 }
 
 function openWebSocket() {
-  const socket = new WebSocket(`${SECURE ? "wss" : "ws"}://${SERVER}/ws`);
+  const socket = new WebSocket(`${SECURE ? "wss" : "ws"}://${SERVER}/${WATCH ? "watch" : "ws"}`);
   socket.binaryType = "arraybuffer";
   socket.addEventListener("open", () => showConnected("WebSocket"));
   socket.addEventListener("close", showDisconnected);
@@ -147,7 +177,7 @@ async function openWebTransport() {
   if (trust === null) {
     return null;
   }
-  const transport = new WebTransport(`https://${SERVER}/wt`, trust);
+  const transport = new WebTransport(`https://${SERVER}/wt${WATCH ? "/watch" : ""}`, trust);
   let open = false;
   transport.closed
     .catch(() => {})
@@ -262,6 +292,7 @@ function receive(bytes) {
     }
     myId = message.welcome.id;
     FIELD_TILES = message.welcome.fieldTiles;
+    SCALE = Math.min(LARGEST_SCALE, LARGEST_CANVAS / (message.welcome.viewTiles * TILE));
     FIELD_SIZE = FIELD_TILES * TILE * SCALE;
     VIEW_SIZE = message.welcome.viewTiles * TILE * SCALE;
     CHUNK_TILES = message.welcome.chunkTiles;
@@ -300,12 +331,18 @@ function settle(ack) {
   while (pending.length > 0 && pending[0].sequence <= ack) {
     pending.shift();
   }
-  const alive = latest.tanks.some((tank) => tank.id === myId);
-  infoEl.textContent = alive
-    ? `you are player ${myId}, tick ${latest.tick}, unconfirmed commands: ${pending.length}`
-    : `you are player ${myId}, destroyed, back in a moment`;
+  infoEl.textContent = whatIsGoingOn();
   remember(latest);
   reconcile();
+}
+
+function whatIsGoingOn() {
+  if (WATCH) {
+    return `watching, ${latest.tanks.length} tanks on the map`;
+  }
+  return latest.tanks.some((tank) => tank.id === myId)
+    ? `you are player ${myId}, tick ${latest.tick}, unconfirmed commands: ${pending.length}`
+    : `you are player ${myId}, destroyed, back in a moment`;
 }
 
 function remember(state) {
@@ -494,7 +531,7 @@ window.addEventListener("blur", () => {
 });
 
 function tick() {
-  if (link === null || !link.isOpen()) {
+  if (WATCH || link === null || !link.isOpen()) {
     return;
   }
   const direction = held.length > 0 ? held[held.length - 1] : null;
@@ -554,23 +591,50 @@ function render(state) {
   for (const tank of state.tanks) {
     let view = tankViews.get(tank.id);
     if (view === undefined) {
-      view = createTankView(tank.id === myId ? MY_COLORS : OTHER_COLORS);
+      view = createTankView(colorsOf(tank.id));
       tankViews.set(tank.id, view);
       tanksLayer.addChild(view);
     }
     view.position.set(tank.x * SCALE + half, tank.y * SCALE + half);
     view.rotation = ANGLES[tank.direction];
     alive.add(tank.id);
+    if (WATCH) {
+      renderLabel(tank);
+    }
   }
 
   for (const [id, view] of tankViews) {
     if (!alive.has(id)) {
       view.destroy();
       tankViews.delete(id);
+      labels.get(id)?.destroy();
+      labels.delete(id);
     }
   }
 
   renderBullets(state.bullets);
+}
+
+function colorsOf(id) {
+  if (WATCH) {
+    return WATCHED_COLORS[id % WATCHED_COLORS.length];
+  }
+  return id === myId ? MY_COLORS : OTHER_COLORS;
+}
+
+function renderLabel(tank) {
+  let label = labels.get(tank.id);
+  if (label === undefined) {
+    label = new PIXI.Text({
+      text: String(tank.id),
+      style: { fill: 0xe8eef2, fontFamily: "system-ui, sans-serif", fontSize: 11 * SCALE },
+    });
+    label.anchor.set(0.5, 1);
+    labels.set(tank.id, label);
+    labelsLayer.addChild(label);
+  }
+  const above = tank.y > TANK_SIZE ? 0 : TANK_SIZE * 1.9;
+  label.position.set((tank.x + TANK_SIZE / 2) * SCALE, (tank.y + above) * SCALE);
 }
 
 function applyDelta(delta) {
@@ -692,7 +756,7 @@ function drawChunk(chunk) {
 }
 
 function drawBrick(graphics, x, y, size) {
-  const gap = 2;
+  const gap = Math.min(2, size / 8);
   const brickHeight = (size - gap * 3) / 2;
   const brickWidth = (size - gap * 3) / 2;
 
@@ -707,7 +771,7 @@ function drawBrick(graphics, x, y, size) {
 }
 
 function drawConcrete(graphics, x, y, size) {
-  const inset = 4;
+  const inset = Math.min(4, size / 6);
   graphics.rect(x, y, size, size).fill(0x6f7a85);
   graphics.rect(x + inset, y + inset, size - inset * 2, size - inset * 2).fill(0xaab4be);
 }

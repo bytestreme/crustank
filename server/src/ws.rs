@@ -6,33 +6,48 @@ use axum::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    response::Response,
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
 
-use crate::{READ_BUFFER, game::Event, runtime::Shared, view::Viewer, wire};
+use crate::{
+    READ_BUFFER,
+    runtime::{Shared, Visit},
+    wire,
+};
 
-pub async fn handler(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {
-    upgrade
-        .read_buffer_size(READ_BUFFER)
-        .on_upgrade(move |socket| connection(socket, shared))
+pub async fn play(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {
+    open(upgrade, Visit::player(shared))
 }
 
-async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
-    let id = shared.next_id();
-    let welcome = wire::welcome(id, shared.field_tiles);
-    if !send(&mut socket, &shared, welcome).await {
+pub async fn watch(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {
+    match Visit::spectator(shared) {
+        Some(visit) => open(upgrade, visit),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn open(upgrade: WebSocketUpgrade, visit: Visit) -> Response {
+    upgrade
+        .read_buffer_size(READ_BUFFER)
+        .on_upgrade(move |socket| connection(socket, visit))
+}
+
+async fn connection(mut socket: WebSocket, visit: Visit) {
+    let shared = Arc::clone(&visit.shared);
+    if !send(&mut socket, &shared, visit.welcome()).await {
         return;
     }
-    shared.join(id).await;
+    visit.begin().await;
     let mut worlds = shared.worlds.subscribe();
-    let mut viewer = Viewer::new(id);
+    let mut viewer = visit.viewer();
 
     loop {
         tokio::select! {
             from_client = socket.recv() => match from_client {
                 Some(Ok(Message::Binary(bytes))) => {
                     if let Some(command) = wire::input(&bytes) {
-                        let _ = shared.events.send(Event::Input(id, command)).await;
+                        visit.obey(command).await;
                     }
                 }
                 Some(Ok(_)) => {}
@@ -58,7 +73,7 @@ async fn connection(mut socket: WebSocket, shared: Arc<Shared>) {
         }
     }
 
-    shared.leave(id).await;
+    visit.end().await;
 }
 
 async fn send(socket: &mut WebSocket, shared: &Shared, bytes: Bytes) -> bool {

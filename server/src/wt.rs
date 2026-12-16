@@ -21,9 +21,13 @@ use wtransport::{
     error::SendDatagramError,
 };
 
-use crate::{game::Event, runtime::Shared, view::Viewer, wire};
+use crate::{
+    runtime::{Shared, Visit},
+    wire,
+};
 
-const PATH: &str = "/wt";
+const PLAY: &str = "/wt";
+const WATCH: &str = "/wt/watch";
 const NAMES: [&str; 2] = ["localhost", "127.0.0.1"];
 const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 const WAITING_DATAGRAMS: usize = 8 * 1024;
@@ -162,10 +166,14 @@ async fn greet(session: IncomingSession, shared: Arc<Shared>) {
     let Ok(request) = session.await else {
         return;
     };
-    if request.path() != PATH {
-        request.not_found().await;
-        return;
-    }
+    let visit = match request.path() {
+        PLAY => Visit::player(shared),
+        WATCH => match Visit::spectator(shared) {
+            Some(visit) => visit,
+            None => return request.too_many_requests().await,
+        },
+        _ => return request.not_found().await,
+    };
     let Ok(connection) = request.accept().await else {
         return;
     };
@@ -173,22 +181,21 @@ async fn greet(session: IncomingSession, shared: Arc<Shared>) {
         return;
     };
 
-    let id = shared.next_id();
     let (reliable, messages) = mpsc::channel(WAITING_MESSAGES);
     tokio::spawn(write_all(stream, messages));
-    let welcome = wire::welcome(id, shared.field_tiles);
-    if reliable.send(welcome).await.is_err() {
+    if reliable.send(visit.welcome()).await.is_err() {
         return;
     }
-    shared.join(id).await;
-    play(id, connection, reliable, &shared).await;
-    shared.leave(id).await;
+    visit.begin().await;
+    serve(&visit, connection, reliable).await;
+    visit.end().await;
 }
 
-async fn play(id: u32, connection: Connection, reliable: mpsc::Sender<Bytes>, shared: &Shared) {
+async fn serve(visit: &Visit, connection: Connection, reliable: mpsc::Sender<Bytes>) {
+    let shared = &visit.shared;
     let connection = Arc::new(connection);
     let mut worlds = shared.worlds.subscribe();
-    let mut viewer = Viewer::new(id);
+    let mut viewer = visit.viewer();
     let mut large: Option<JoinHandle<()>> = None;
 
     loop {
@@ -198,7 +205,7 @@ async fn play(id: u32, connection: Connection, reliable: mpsc::Sender<Bytes>, sh
                     break;
                 };
                 for command in wire::inputs(&datagram) {
-                    let _ = shared.events.send(Event::Input(id, command)).await;
+                    visit.obey(command).await;
                 }
             }
             changed = worlds.changed() => {
@@ -329,13 +336,17 @@ mod tests {
 
     impl Player {
         async fn join(address: SocketAddr) -> Self {
+            Self::come(address, PLAY).await
+        }
+
+        async fn come(address: SocketAddr, path: &str) -> Self {
             let config = ClientConfig::builder()
                 .with_bind_default()
                 .with_server_certificate_hashes([certificate(address).await])
                 .build();
             let endpoint = Endpoint::client(config).unwrap();
             let connection = endpoint
-                .connect(format!("https://{address}/wt"))
+                .connect(format!("https://{address}{path}"))
                 .await
                 .unwrap();
             let stream = connection.accept_uni().await.unwrap();
@@ -548,6 +559,28 @@ mod tests {
 
         assert!(can_connect(&door, &fingerprint(&second)).await);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn spectator_sees_players_but_is_not_one_of_them() {
+        let address = start(empty_world());
+        let first = Player::join(address).await;
+        let second = Player::join(address).await;
+        let spectator = Player::come(address, WATCH).await;
+        assert_eq!(spectator.id, 0);
+
+        spectator.drive(Direction::Right, 1..=1);
+        let deadline = Instant::now() + PATIENCE;
+        let ids = loop {
+            assert!(Instant::now() < deadline);
+            let snapshot = spectator.snapshot().await;
+            if snapshot.tanks.len() == 2 {
+                break [snapshot.tanks[0].id, snapshot.tanks[1].id];
+            }
+        };
+
+        assert!(ids.contains(&first.id) && ids.contains(&second.id));
+        assert_eq!(first.snapshot().await.tanks.len(), 2);
     }
 
     #[tokio::test]
