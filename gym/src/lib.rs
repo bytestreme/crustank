@@ -4,7 +4,7 @@ use crustank_pilot::{ACTIONS, DECISION_TICKS, observation::OBSERVATION};
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyUntypedArrayMethods};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-use crate::arena::{Arenas, DISCOUNT, Plan, Report, Role, WORLD_TILES};
+use crate::arena::{Arenas, DISCOUNT, Frame, Plan, Report, Role, WORLD_TILES};
 
 type Step<'py> = (
     Bound<'py, PyArray2<f32>>,
@@ -14,6 +14,8 @@ type Step<'py> = (
     Bound<'py, PyArray1<bool>>,
     Bound<'py, PyArray1<bool>>,
 );
+
+type Shot<'py> = (Bound<'py, PyArray1<u8>>, Vec<[i32; 4]>, Vec<[i32; 2]>);
 
 #[pyclass(name = "Arenas")]
 struct PyArenas(Arenas);
@@ -72,10 +74,29 @@ impl PyArenas {
         self.observations(py)
     }
 
+    fn start_film(&mut self) {
+        self.0.start_film();
+    }
+
+    fn film<'py>(&self, py: Python<'py>) -> Vec<Vec<Shot<'py>>> {
+        self.0
+            .film()
+            .map(|film| film.iter().map(|frame| shot(py, frame)).collect())
+            .collect()
+    }
+
     fn totals<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<u32>>> {
         let totals = self.0.totals();
         PyArray1::from_slice(py, totals.as_flattened()).reshape([totals.len(), 2])
     }
+}
+
+fn shot<'py>(py: Python<'py>, frame: &Frame) -> Shot<'py> {
+    (
+        PyArray1::from_slice(py, &frame.tiles),
+        frame.tanks.clone(),
+        frame.bullets.clone(),
+    )
 }
 
 fn flags<'py>(

@@ -6,4 +6,4 @@ build-backend = "maturin"
 name = "crustank"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["gymnasium", "numpy", "onnx", "onnxruntime", "onnxscript", "torch"]
+dependencies = ["gymnasium", "numpy", "onnx", "onnxruntime", "onnxscript", "pillow", "torch"]
