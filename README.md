@@ -94,6 +94,7 @@ What individual changes gave. Each was measured right before and right after it 
 | Reading the input queue as it fills, not once per tick | updates per client, 6,000 bots | 3/s | 30/s |
 | A 1 KB read buffer per connection instead of the library's 128 KB | server CPU, 4,000 bots, Linux VM | 264% | 191% |
 | the same | server memory | 555 MB | 44 MB |
+| Sending every update at once (`TCP_NODELAY`) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
