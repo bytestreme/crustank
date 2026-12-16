@@ -11,11 +11,19 @@ use crate::{
 };
 
 pub fn welcome(id: u32, field_tiles: u32) -> Bytes {
+    greeting(id, field_tiles, VIEW_TILES as u32)
+}
+
+pub fn spectator_welcome(field_tiles: u32) -> Bytes {
+    greeting(0, field_tiles, field_tiles)
+}
+
+fn greeting(id: u32, field_tiles: u32, view_tiles: u32) -> Bytes {
     encode(Kind::Welcome(protocol::Welcome {
         protocol: protocol::VERSION,
         id,
         field_tiles,
-        view_tiles: VIEW_TILES as u32,
+        view_tiles,
         chunk_tiles: CHUNK_TILES as u32,
     }))
 }

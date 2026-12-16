@@ -2,7 +2,7 @@
 
 Multiplayer tanks in the browser. The server, the game rules and the bots are written in Rust. One of the bots is a neural network trained from scratch in this repository.
 
-**[Play it in the browser](https://164-92-195-97.sslip.io)** against bots with a neural network. Arrow keys move the tank, space fires. The server is in Frankfurt.
+**[Play it in the browser](https://164-92-195-97.sslip.io)** against bots with a neural network. Arrow keys move the tank, space fires. The server is in Frankfurt. Or [watch the whole map](https://164-92-195-97.sslip.io/?watch) without playing.
 
 ![A battle recorded in the browser](docs/battle.gif)
 
@@ -38,7 +38,7 @@ Serve the page from a second terminal:
 python3 -m http.server 8080 --bind 127.0.0.1 --directory client
 ```
 
-Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. The page loads PixiJS and protobuf.js from a CDN, so it needs internet access.
+Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page loads PixiJS and protobuf.js from a CDN, so it needs internet access.
 
 Add five opponents from a third terminal:
 
@@ -165,7 +165,7 @@ It costs the server more, because every packet is encrypted and every player has
 | Server CPU, 4,000 bots | 195% | 298% |
 | Memory, 4,000 bots | 46 MB | 385 MB |
 
-The page tries WebTransport first and falls back to WebSocket. The epoll and io_uring transports serve only WebSocket.
+The page tries WebTransport first and falls back to WebSocket. The epoll and io_uring transports serve only WebSocket, and only players, not spectators.
 
 All WebTransport players share one UDP socket. With thousands of them Linux needs a larger limit for its buffer, or packets get lost on the server itself:
 

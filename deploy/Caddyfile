@@ -6,7 +6,7 @@
 
 {$DOMAIN} {
 	encode gzip
-	@game path /ws /certificate
+	@game path /ws /watch /certificate
 	reverse_proxy @game 127.0.0.1:3000
 	root * /opt/crustank/page
 	file_server
