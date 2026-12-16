@@ -51,7 +51,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## Run it on a server
 
@@ -62,9 +62,15 @@ git clone https://github.com/bytestreme/crustank.git
 sudo crustank/deploy/install.sh
 ```
 
-The script downloads the programs that GitHub Actions built from `main`, opens the port in the firewall, and starts three services: the game, a few bots with the network, and the flood shield. Settings are in `/etc/crustank.env`. Run the script again to update.
+The script downloads what GitHub Actions built from `main`, sets up the firewall, and starts the game, a few bots with the network, the flood shield, and Caddy, which serves the page and keeps the HTTPS certificate fresh. The game opens at `https://1-2-3-4.sslip.io` for a server with the address 1.2.3.4.
 
-Point a page on your own machine at it: `http://127.0.0.1:8080/?server=<address>:3000`.
+With a domain of your own that points at the server:
+
+```bash
+sudo DOMAIN=tanks.example.com crustank/deploy/install.sh
+```
+
+Settings are in `/etc/crustank.env`. Run the script again to update.
 
 ## How it works
 
@@ -313,5 +319,4 @@ for test in ppo rivals tournament ages; do .venv/bin/python gym/test_$test.py; d
 
 ## Not done yet
 
-- The WebTransport certificate is made at start and is valid for two weeks. A server that runs longer needs a real one.
 - Your own bullets appear only after the server confirms the shot; only movement is predicted.

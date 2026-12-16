@@ -20,7 +20,7 @@ mod wt;
 
 use std::{
     env,
-    net::{IpAddr, TcpListener},
+    net::{IpAddr, SocketAddr, TcpListener},
     process,
 };
 
@@ -57,9 +57,15 @@ impl Transport {
         }
     }
 
-    fn serve(self, listener: TcpListener, game: Game, field_tiles: u32) {
+    fn serve(
+        self,
+        listener: TcpListener,
+        game: Game,
+        field_tiles: u32,
+        webtransport: wt::Settings,
+    ) {
         match self {
-            Self::Tokio => runtime::serve(listener, game, field_tiles),
+            Self::Tokio => runtime::serve(listener, game, field_tiles, webtransport),
             #[cfg(target_os = "linux")]
             Self::Epoll => event_loop::serve(listener, game, field_tiles, epoll::run),
             #[cfg(target_os = "linux")]
@@ -98,7 +104,28 @@ fn main() {
         listener.local_addr().unwrap()
     );
 
-    transport.serve(listener, Game::new(world), field_tiles);
+    let webtransport = wt::Settings {
+        address: webtransport_address(listener.local_addr().unwrap()),
+        files: certificate_files(),
+    };
+    transport.serve(listener, Game::new(world), field_tiles, webtransport);
+}
+
+fn webtransport_address(default: SocketAddr) -> SocketAddr {
+    let Ok(address) = env::var("WEBTRANSPORT") else {
+        return default;
+    };
+    address.parse().unwrap_or_else(|_| {
+        eprintln!("WEBTRANSPORT must be an address with a port, got {address}");
+        process::exit(2);
+    })
+}
+
+fn certificate_files() -> Option<wt::Files> {
+    Some(wt::Files {
+        certificate: env::var_os("CERTIFICATE")?.into(),
+        key: env::var_os("CERTIFICATE_KEY")?.into(),
+    })
 }
 
 fn world() -> State {
@@ -123,7 +150,7 @@ fn world_size(text: &str) -> i32 {
 mod tests {
     use std::{
         io::{Read, Write},
-        net::{SocketAddr, TcpStream},
+        net::TcpStream,
         thread,
         time::{Duration, Instant},
     };
@@ -151,7 +178,11 @@ mod tests {
         let world = State::with_map(Map::empty(SIZE as i32), vec![(0, 0), (64, 64)]);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE));
+        let webtransport = wt::Settings {
+            address,
+            files: None,
+        };
+        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE, webtransport));
         address
     }
 

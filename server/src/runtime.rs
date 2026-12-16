@@ -34,7 +34,7 @@ pub struct Shared {
     pub events: mpsc::Sender<Event>,
     pub stats: Stats,
     last_id: AtomicU32,
-    certificate: Option<String>,
+    trust: Option<watch::Receiver<wt::Trust>>,
 }
 
 impl Shared {
@@ -56,12 +56,17 @@ impl Shared {
 }
 
 #[tokio::main]
-pub async fn serve(listener: TcpListener, game: Game, field_tiles: u32) {
+pub async fn serve(
+    listener: TcpListener,
+    game: Game,
+    field_tiles: u32,
+    webtransport: wt::Settings,
+) {
     let (worlds, _) = watch::channel(Arc::new(World::default()));
     let (events, inbox) = mpsc::channel(EVENT_BATCH);
     tokio::spawn(play(game, inbox, worlds.clone()));
 
-    let door = match wt::Door::open(listener.local_addr().unwrap()) {
+    let door = match wt::Door::open(webtransport).await {
         Ok(door) => Some(door),
         Err(error) => {
             eprintln!("no WebTransport, only WebSocket: {error}");
@@ -74,7 +79,7 @@ pub async fn serve(listener: TcpListener, game: Game, field_tiles: u32) {
         events,
         stats: Stats::default(),
         last_id: AtomicU32::new(0),
-        certificate: door.as_ref().map(|door| door.certificate.clone()),
+        trust: door.as_ref().map(wt::Door::trust),
     });
     tokio::spawn(report(Arc::clone(&shared)));
     if let Some(door) = door {
@@ -95,9 +100,13 @@ pub async fn serve(listener: TcpListener, game: Game, field_tiles: u32) {
 }
 
 async fn certificate(State(shared): State<Arc<Shared>>) -> Response {
-    match &shared.certificate {
-        Some(hash) => ([(ACCESS_CONTROL_ALLOW_ORIGIN, "*")], hash.clone()).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(trust) = &shared.trust else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let anyone = [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
+    match trust.borrow().clone() {
+        wt::Trust::ByHash(hash) => (anyone, hash).into_response(),
+        wt::Trust::ByAuthority => (StatusCode::NO_CONTENT, anyone).into_response(),
     }
 }
 

@@ -6,10 +6,11 @@ After=network-online.target
 [Service]
 User=crustank
 EnvironmentFile=/etc/crustank.env
+Environment=HOST=127.0.0.1 PORT=3000 WEBTRANSPORT=0.0.0.0:443
+Environment=CERTIFICATE=/etc/crustank/certificate.pem CERTIFICATE_KEY=/etc/crustank/key.pem
 ExecStart=/opt/crustank/crustank-server
 Restart=always
 RestartSec=2
-RuntimeMaxSec=10d
 LimitNOFILE=100000
 NoNewPrivileges=yes
 ProtectSystem=strict

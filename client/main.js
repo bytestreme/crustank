@@ -1,6 +1,7 @@
 const PROTOCOL_VERSION = 9;
 const PARAMS = new URLSearchParams(location.search);
-const SERVER = PARAMS.get("server") ?? "127.0.0.1:3000";
+const SECURE = location.protocol === "https:";
+const SERVER = PARAMS.get("server") ?? (SECURE ? location.host : "127.0.0.1:3000");
 const LAG = Number(PARAMS.get("lag") ?? 0);
 const PREDICT = PARAMS.get("predict") !== "0";
 const SMOOTH = PARAMS.get("smooth") !== "0";
@@ -122,7 +123,7 @@ function showDisconnected() {
 }
 
 function openWebSocket() {
-  const socket = new WebSocket(`ws://${SERVER}/ws`);
+  const socket = new WebSocket(`${SECURE ? "wss" : "ws"}://${SERVER}/ws`);
   socket.binaryType = "arraybuffer";
   socket.addEventListener("open", () => showConnected("WebSocket"));
   socket.addEventListener("close", showDisconnected);
@@ -142,13 +143,11 @@ async function openWebTransport() {
   if (ONLY_WEBSOCKET || !("WebTransport" in window)) {
     return null;
   }
-  const hash = await certificateHash();
-  if (hash === null) {
+  const trust = await howToTrust();
+  if (trust === null) {
     return null;
   }
-  const transport = new WebTransport(`https://${SERVER}/wt`, {
-    serverCertificateHashes: [{ algorithm: "sha-256", value: hash }],
-  });
+  const transport = new WebTransport(`https://${SERVER}/wt`, trust);
   let open = false;
   transport.closed
     .catch(() => {})
@@ -182,14 +181,18 @@ async function openWebTransport() {
   };
 }
 
-async function certificateHash() {
+async function howToTrust() {
   try {
-    const answer = await fetch(`http://${SERVER}/certificate`);
+    const answer = await fetch(`${location.protocol}//${SERVER}/certificate`);
     if (!answer.ok) {
       return null;
     }
     const pairs = (await answer.text()).match(/../g);
-    return Uint8Array.from(pairs, (pair) => Number.parseInt(pair, 16));
+    if (pairs === null) {
+      return {};
+    }
+    const value = Uint8Array.from(pairs, (pair) => Number.parseInt(pair, 16));
+    return { serverCertificateHashes: [{ algorithm: "sha-256", value }] };
   } catch {
     return null;
   }
