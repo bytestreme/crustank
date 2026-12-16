@@ -154,6 +154,37 @@ sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
 
 `bench/loss.sh` repeats the first table, `PROTOCOL=webtransport bench/load.sh tokio 4000` the second.
 
+### Under a flood
+
+`shield` is a small eBPF program that the kernel runs in the network driver, before it does anything else with a packet ([#12](https://github.com/bytestreme/crustank/issues/12)). It counts the packets that every address sends to the port of the game and drops what is over the limit. Everything else, SSH included, passes untouched.
+
+The game, the players and the flood live in separate network namespaces of a Linux VM, and one core handles the incoming packets. The flood comes from one address: 1.2 million TCP SYN packets a second, or 1.4 million UDP packets, close to a full gigabit. Five runs each:
+
+| | No flood | Flood | Flood and `shield` |
+| --- | --- | --- | --- |
+| WebSocket, SYN flood: the longest pause between updates | 44 ms | 1.4–6.4 s | 44 ms |
+| WebSocket, SYN flood: answer to a command, p99 | 38 ms | 0.04–7.2 s | 27–72 ms |
+| WebTransport, SYN flood: players who got in, of 100 | 100 | 0 in four runs, 86 in one | 79–96 |
+| WebTransport, UDP flood: players who got in, of 100 | 100 | 50–68 | 100 |
+| UDP flood: work of the server for nothing | | 58–60% of a core | 1% |
+
+A UDP flood does not disturb those who already play, with the shield or without it.
+
+It needs Linux, nightly Rust and [bpf-linker](https://github.com/aya-rs/bpf-linker), which in turn needs LLVM:
+
+```bash
+rustup toolchain install nightly --component rust-src
+cargo install bpf-linker
+cargo build --release -p crustank-shield
+sudo PORT=3000 LIMIT=1000 target/release/crustank-shield eth0
+```
+
+A player sends 30 to 50 packets a second, so the default limit of 1,000 leaves room for about twenty players behind one address. `LIMIT=0` only counts. The program leaves the driver when the loader stops.
+
+This helps against one or a few noisy IPv4 addresses. A flood from thousands of addresses, or one that fills the whole channel, has to be stopped by the hosting provider.
+
+`sudo bench/flood.sh` repeats the table; it needs `hping3` and floods nothing but its own namespaces.
+
 ### Repeat it
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
@@ -249,7 +280,8 @@ Training keeps snapshots along the way, more often at the start. The picture abo
 | `client` | the page: PixiJS, plain JavaScript |
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |
-| `bench` | load and packet loss tests for Linux |
+| `shield`, `shield-ebpf` | flood protection: the loader and the program for the kernel |
+| `bench` | load, packet loss and flood tests for Linux |
 | `gym` | training: Python module in Rust, PPO, tournament |
 
 ## Tests
