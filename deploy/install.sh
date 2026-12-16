@@ -37,7 +37,9 @@ ufw --force enable > /dev/null
 FRESH=$(mktemp -d)
 trap 'rm -rf "$FRESH"' EXIT
 for part in crustank-linux-x64 crustank-page; do
-  curl --fail --silent --show-error --location "$RELEASE/$part.tar.gz" | tar -xz -C "$FRESH"
+  curl --fail --silent --show-error --location --retry 12 --retry-delay 5 --retry-all-errors \
+    --output "$FRESH/$part.tar.gz" "$RELEASE/$part.tar.gz"
+  tar -xzf "$FRESH/$part.tar.gz" -C "$FRESH"
 done
 mkdir -p /opt/crustank
 install -m 755 "$FRESH"/crustank-{server,bots,shield} "$HERE/certificate.sh" /opt/crustank/
