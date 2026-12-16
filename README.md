@@ -6,7 +6,7 @@ Multiplayer tanks in the browser. The server, the game rules and the bots are wr
 
 - One world for everyone, up to 1024×1024 tiles, 30 ticks per second.
 - The same rules crate runs on the server, in the browser as WebAssembly, inside the bots and as a Python module for training.
-- 4,000 connections on a laptop: the median tick takes 2.4 ms out of the 33 ms available.
+- 4,000 connections on a laptop: the median tick takes 2.3 ms out of the 33 ms available.
 - In a battle with scripted A* bots, the network makes 2.9 kills per death and they make 0.5.
 
 ## Run it
@@ -75,11 +75,11 @@ Release build on an Apple M3 Pro with 12 cores, world of 256×256 tiles, bots on
 
 | | 1,000 connections | 4,000 connections |
 | --- | --- | --- |
-| Tick, median | 0.34 ms | 2.4 ms |
-| Tick, p99 | 0.5–1.2 ms | 8–11 ms |
+| Tick, median | 0.39 ms | 2.3 ms |
+| Tick, p99 | 0.7–2.1 ms | 4–7 ms |
 | Late ticks | 0 | 0 |
-| Server CPU (100% is one core) | 103% | 374% |
-| Memory | 161 MB | 618 MB |
+| Server CPU (100% is one core) | 90% | 321% |
+| Memory | 63 MB | 271 MB |
 | Traffic to each client | 5.4 KB/s | 15 KB/s |
 
 What individual changes gave. Each was measured right before and right after it was made, and the game has changed since, so the numbers do not add up to the table above.
@@ -92,6 +92,8 @@ What individual changes gave. Each was measured right before and right after it 
 | Confirmations inside the update, not as separate messages | server CPU, 1,000 bots | 145% | 100% |
 | Grid lookup instead of scanning all tanks | tick, 4,000 bots | 8.6 ms | 4.9 ms |
 | Reading the input queue as it fills, not once per tick | updates per client, 6,000 bots | 3/s | 30/s |
+| A 1 KB read buffer per connection instead of the library's 128 KB | server CPU, 4,000 bots, Linux VM | 264% | 191% |
+| the same | server memory | 555 MB | 44 MB |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
