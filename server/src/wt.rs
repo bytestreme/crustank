@@ -168,8 +168,12 @@ async fn greet(session: IncomingSession, shared: Arc<Shared>) {
     let Ok(request) = session.await else {
         return;
     };
-    let visit = match request.path() {
-        PLAY => Visit::player(shared),
+    let (path, query) = match request.path().split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (request.path(), None),
+    };
+    let visit = match path {
+        PLAY => Visit::player(shared, wire::profile(query)),
         WATCH => match Visit::spectator(shared) {
             Some(visit) => visit,
             None => return request.too_many_requests().await,
@@ -293,7 +297,7 @@ mod tests {
 
     use crustank_core::{Map, State};
     use crustank_protocol::{
-        ClientMessage, Direction, Input, Inputs, ServerMessage, client_message,
+        ClientMessage, Direction, Input, Inputs, Pilot, ServerMessage, client_message,
         server_message::Kind,
     };
     use prost::Message as _;
@@ -430,12 +434,17 @@ mod tests {
 
     #[tokio::test]
     async fn player_gets_walls_board_and_whole_snapshots() {
-        let mut player = Player::join(start(empty_world())).await;
+        let path = format!("{PLAY}?bot=neural&delay=30");
+        let mut player = Player::come(start(empty_world()), &path).await;
         let (mut walls, mut board) = (0, false);
         while walls == 0 || !board {
             match player.reliable().await {
                 Kind::Walls(fresh) => walls += fresh.chunks.len(),
-                Kind::Leaderboard(_) => board = true,
+                Kind::Leaderboard(leaderboard) => {
+                    let own = leaderboard.own.unwrap();
+                    assert_eq!((own.pilot(), own.ping_ms), (Pilot::Neural, 30));
+                    board = true;
+                }
                 Kind::Status(_) => {}
                 other => panic!("unexpected {other:?}"),
             }

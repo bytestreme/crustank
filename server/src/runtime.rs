@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    game::{Command, Event, Game, TICK},
+    game::{Command, Event, Game, Profile, TICK},
     stats::{REPORT, Stats},
     status::Reporter,
     view::{Viewer, World},
@@ -49,13 +49,15 @@ pub struct Shared {
 pub struct Visit {
     pub shared: Arc<Shared>,
     id: u32,
+    profile: Profile,
     spectator: Option<OwnedSemaphorePermit>,
 }
 
 impl Visit {
-    pub fn player(shared: Arc<Shared>) -> Self {
+    pub fn player(shared: Arc<Shared>, profile: Profile) -> Self {
         Self {
             id: shared.last_id.fetch_add(1, Ordering::Relaxed) + 1,
+            profile,
             spectator: None,
             shared,
         }
@@ -65,6 +67,7 @@ impl Visit {
         let place = Arc::clone(&shared.spectators).try_acquire_owned().ok()?;
         Some(Self {
             id: 0,
+            profile: Profile::default(),
             spectator: Some(place),
             shared,
         })
@@ -92,13 +95,17 @@ impl Visit {
         self.shared.stats.connected();
         if self.spectator.is_none() {
             println!("player {} connected", self.id);
-            let _ = self.shared.events.send(Event::Join(self.id)).await;
+            let event = Event::Join(self.id, self.profile);
+            let _ = self.shared.events.send(event).await;
         }
     }
 
     pub async fn answer(&self, request: Request) -> Option<Bytes> {
         match request {
-            Request::Ping(id) => return Some(wire::pong(id)),
+            Request::Ping { id, last_ms } => {
+                self.tell(Event::Ping(self.id, last_ms)).await;
+                return Some(wire::pong(id));
+            }
             Request::Command(command) => self.obey(command).await,
             Request::Commands(commands) => {
                 for command in commands {
@@ -110,8 +117,11 @@ impl Visit {
     }
 
     async fn obey(&self, command: Command) {
+        self.tell(Event::Input(self.id, command)).await;
+    }
+
+    async fn tell(&self, event: Event) {
         if self.spectator.is_none() {
-            let event = Event::Input(self.id, command);
             let _ = self.shared.events.send(event).await;
         }
     }

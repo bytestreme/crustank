@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     body::Bytes,
     extract::{
-        State,
+        RawQuery, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
@@ -16,8 +16,15 @@ use crate::{
     wire,
 };
 
-pub async fn play(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {
-    open(upgrade, Visit::player(shared))
+pub async fn play(
+    upgrade: WebSocketUpgrade,
+    RawQuery(query): RawQuery,
+    State(shared): State<Arc<Shared>>,
+) -> Response {
+    open(
+        upgrade,
+        Visit::player(shared, wire::profile(query.as_deref())),
+    )
 }
 
 pub async fn watch(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {

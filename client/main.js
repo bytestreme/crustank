@@ -13,6 +13,9 @@ const LARGEST_CANVAS = 3072;
 const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
 const SHOWN_PLACES = 8;
+const PILOT_NAMES = ["player", "neural", "A*", "random"];
+const NEURAL = 1;
+const HUNTER = 2;
 const REPEATED_INPUTS = 16;
 const WEBTRANSPORT_PATIENCE_MS = 3000;
 
@@ -599,7 +602,7 @@ function post(bytes) {
 
 function ping() {
   if (link !== null && link.isOpen()) {
-    post(ClientMessage.encode({ ping: { id: hud.nextPing() } }).finish());
+    post(ClientMessage.encode({ ping: hud.nextPing() }).finish());
   }
 }
 
@@ -712,6 +715,7 @@ function renderScores(board) {
   if (document.getElementById("server").hidden) {
     document.getElementById("players").textContent = `${board.players} playing`;
   }
+  renderTeams(board.teams);
   const fresh = JSON.stringify(places);
   if (fresh === shownScores) {
     return;
@@ -720,7 +724,20 @@ function renderScores(board) {
   scoresEl.replaceChildren(...places.map(scoreLine));
 }
 
-function scoreLine({ place, id, score }) {
+function renderTeams(teams) {
+  const score = (pilot) => teams.find((team) => team.pilot === pilot)?.score;
+  const [neural, hunter] = [score(NEURAL), score(HUNTER)];
+  const both = neural !== undefined && hunter !== undefined;
+  document.getElementById("teams").hidden = !both;
+  if (both) {
+    document.getElementById("neural-score").textContent = neural;
+    document.getElementById("hunter-score").textContent = hunter;
+    const share = neural + hunter === 0 ? 0.5 : neural / (neural + hunter);
+    document.getElementById("neural-share").style.width = `${share * 100}%`;
+  }
+}
+
+function scoreLine({ place, id, score, pilot, pingMs }) {
   const isMine = !WATCH && id === myId;
   const line = document.createElement("li");
   line.className = isMine ? "mine" : "";
@@ -732,8 +749,13 @@ function scoreLine({ place, id, score }) {
   };
   const chip = part("span", "chip", "");
   chip.style.background = `#${colorsOf(id).hull.toString(16).padStart(6, "0")}`;
-  const name = isMine ? `you, player ${id}` : `player ${id}`;
-  line.append(part("span", "place", place), chip, part("span", "", name), part("b", "", score));
+  const name = part("span", "", `${isMine ? "you, " : ""}${PILOT_NAMES[pilot]} ${id}`);
+  if (pilot !== 0) {
+    name.append(part("small", "", `bot, +${pingMs} ms`));
+  } else if (pingMs > 0) {
+    name.append(part("small", "", `${pingMs} ms`));
+  }
+  line.append(part("span", "place", place), chip, name, part("b", "", score));
   return line;
 }
 
