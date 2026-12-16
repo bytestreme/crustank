@@ -1,4 +1,9 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
+    sync::Arc,
+};
 
 use crustank_core::Rng;
 use crustank_pilot::{
@@ -17,9 +22,17 @@ type Chances = [f32; ACTIONS as usize];
 pub struct Net(Arc<TypedRunnableModel>);
 
 impl Net {
+    pub fn champion() -> TractResult<Self> {
+        Self::read(&mut &include_bytes!("../nets/champion.onnx")[..])
+    }
+
     pub fn load(path: impl AsRef<Path>) -> TractResult<Self> {
+        Self::read(&mut BufReader::new(File::open(path)?))
+    }
+
+    fn read(onnx: &mut dyn Read) -> TractResult<Self> {
         let model = tract_onnx::onnx()
-            .model_for_path(path)?
+            .model_for_read(onnx)?
             .with_input_fact(0, f32::fact([1, OBSERVATION]).into())?
             .into_optimized()?
             .into_runnable()?;
@@ -115,8 +128,18 @@ mod tests {
     }
 
     #[test]
+    fn net_from_a_file_is_the_same_as_the_built_in_one() {
+        let seen = observe(&sight(Some((130, 120)))).unwrap();
+
+        let built_in = Net::champion().unwrap().chances(&seen).unwrap();
+        let from_file = Net::load(CHAMPION).unwrap().chances(&seen).unwrap();
+
+        assert_eq!(built_in, from_file);
+    }
+
+    #[test]
     fn net_shoots_at_the_enemy_in_front_of_the_gun() {
-        let net = Net::load(CHAMPION).unwrap();
+        let net = Net::champion().unwrap();
 
         let chances = net
             .chances(&observe(&sight(Some((130, 80)))).unwrap())
@@ -129,7 +152,7 @@ mod tests {
 
     #[test]
     fn decision_is_held_for_as_long_as_in_training() {
-        let mut pilot = NetPilot::new(Net::load(CHAMPION).unwrap(), 1);
+        let mut pilot = NetPilot::new(Net::champion().unwrap(), 1);
         let mut sight = sight(Some((130, 120)));
 
         let decisions: Vec<Decision> = (0..400)
@@ -150,7 +173,7 @@ mod tests {
 
     #[test]
     fn without_enemies_in_sight_the_tank_patrols() {
-        let mut pilot = NetPilot::new(Net::load(CHAMPION).unwrap(), 1);
+        let mut pilot = NetPilot::new(Net::champion().unwrap(), 1);
 
         let decision = pilot.decide(&sight(None));
 
@@ -175,7 +198,7 @@ mod tests {
 
     #[test]
     fn standing_enemy_is_always_reached() {
-        let net = Net::load(CHAMPION).unwrap();
+        let net = Net::champion().unwrap();
         for map in [19, 41, 321, 391] {
             let mut state = State::generated(map, 32);
             state.add_tank(1);

@@ -27,7 +27,6 @@ use crate::{
 
 const DEFAULT_BOTS: u64 = 100;
 const DEFAULT_URL: &str = "ws://127.0.0.1:3000/ws";
-const DEFAULT_NET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/nets/champion.onnx");
 const CONNECTS_PER_SECOND: u64 = 200;
 const REPORT_SECONDS: u64 = 5;
 
@@ -73,7 +72,7 @@ async fn main() {
     let mut count = DEFAULT_BOTS;
     let mut url = DEFAULT_URL.to_string();
     let mut mode = Mode::Load;
-    let mut net_path = DEFAULT_NET.to_string();
+    let mut net_path = None;
     for argument in env::args().skip(1) {
         match argument.as_str() {
             "load" => mode = Mode::Load,
@@ -82,7 +81,7 @@ async fn main() {
             "net" => mode = Mode::Net,
             path if path.ends_with(".onnx") => {
                 mode = Mode::Net;
-                net_path = argument;
+                net_path = Some(argument);
             }
             other => match other.parse() {
                 Ok(number) => count = number,
@@ -90,7 +89,10 @@ async fn main() {
             },
         }
     }
-    let net = (mode == Mode::Net).then(|| Net::load(&net_path).expect("net file is readable"));
+    let net = (mode == Mode::Net).then(|| match net_path {
+        Some(path) => Net::load(path).expect("net file is readable"),
+        None => Net::champion().expect("the built-in net is fine"),
+    });
     let stats = Arc::new(Stats::default());
 
     println!("starting {count} bots in {mode:?} mode against {url}");
