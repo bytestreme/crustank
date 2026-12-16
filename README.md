@@ -51,7 +51,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the port, change `SERVER` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, change `SERVER` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## How it works
 
@@ -266,6 +266,5 @@ for test in ppo rivals tournament ages; do .venv/bin/python gym/test_$test.py; d
 
 ## Not done yet
 
-- The server listens on 127.0.0.1 only.
 - The WebTransport certificate is made at start and is valid for two weeks. A server that runs longer needs a real one.
 - Your own bullets appear only after the server confirms the shot; only movement is predicted.
