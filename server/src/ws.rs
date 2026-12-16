@@ -25,6 +25,7 @@ use crate::{
 };
 
 const REPORT_SECONDS: u64 = 5;
+const READ_BUFFER: usize = 1024;
 
 pub struct AppState {
     next_id: Mutex<u32>,
@@ -55,7 +56,9 @@ impl AppState {
 }
 
 pub async fn handler(upgrade: WebSocketUpgrade, State(state): State<Arc<AppState>>) -> Response {
-    upgrade.on_upgrade(move |socket| connection(socket, state))
+    upgrade
+        .read_buffer_size(READ_BUFFER)
+        .on_upgrade(move |socket| connection(socket, state))
 }
 
 pub async fn report(state: Arc<AppState>) {

@@ -16,7 +16,10 @@ use crustank_protocol::{ClientMessage, Input, ServerMessage, client_message::Kin
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio::time::{interval, sleep};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message, protocol::WebSocketConfig},
+};
 
 use crate::{
     feed::{Feed, wire_direction},
@@ -28,6 +31,7 @@ const DEFAULT_URL: &str = "ws://127.0.0.1:3000/ws";
 const DEFAULT_NET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/nets/champion.onnx");
 const CONNECTS_PER_SECOND: u64 = 200;
 const REPORT_SECONDS: u64 = 5;
+const READ_BUFFER: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -109,7 +113,8 @@ async fn main() {
 }
 
 async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
-    let Ok((socket, _)) = connect_async(&url).await else {
+    let config = WebSocketConfig::default().read_buffer_size(READ_BUFFER);
+    let Ok((socket, _)) = connect_async_with_config(&url, Some(config), false).await else {
         stats.failed.fetch_add(1, Ordering::Relaxed);
         return;
     };
