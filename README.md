@@ -51,7 +51,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the port, change `SERVER` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## How it works
 
@@ -59,7 +59,10 @@ Server settings are environment variables: `WORLD` (side in tiles, 128 by defaul
 
 **Server.** One task owns the world and advances it 30 times a second. Each connection is a separate task that receives the latest published world and works out what its own client does not know yet. A slow client skips ticks and never holds up the game.
 
-**Protocol.** Protobuf over WebSocket. A client receives only what is near its tank, and only changes: tanks that moved, new bullets, 16×16 blocks of walls where something broke. Bullets are sent once, and the client flies them itself.
+**Protocol.** Protobuf over WebTransport, or over WebSocket where WebTransport is not available. A client receives only what is near its tank.
+
+- WebTransport may lose messages, so every update is a full picture of the surroundings: a lost one is replaced by the next. Walls and the leaderboard go through a reliable stream. A player's message repeats all the commands the server has not confirmed yet.
+- WebSocket loses nothing, so it carries only changes: tanks that moved, new bullets, 16×16 blocks of walls where something broke. Bullets are sent once, and the client flies them itself.
 
 **Prediction.** The browser applies your key presses immediately, using the same Rust code as the server. When the server confirms a command, the browser starts from the confirmed position and replays the commands that are still on their way. Other tanks are drawn two ticks in the past, so that they move smoothly between updates.
 
@@ -67,7 +70,7 @@ Server settings are environment variables: `WORLD` (side in tiles, 128 by defaul
 
 **Cheating.** Clients send key presses, never positions. The server takes one command per player per tick, so sending commands faster does not make a tank faster.
 
-To see what each part does, add an artificial delay and switch the parts off one by one: `http://127.0.0.1:8080/?lag=200&predict=0`. The switches are `lag` (round trip in ms), `predict=0`, `smooth=0` and `rewind=0`.
+To see what each part does, add an artificial delay and switch the parts off one by one: `http://127.0.0.1:8080/?lag=200&predict=0`. The switches are `lag` (round trip in ms), `predict=0`, `smooth=0`, `rewind=0` and `transport=websocket`.
 
 ## Load
 
@@ -96,6 +99,7 @@ What individual changes gave. Each was measured right before and right after it 
 | the same ([#1](https://github.com/bytestreme/crustank/issues/1)) | server memory | 555 MB | 44 MB |
 | Sending every update at once, `TCP_NODELAY` ([#6](https://github.com/bytestreme/crustank/issues/6)) | gap between updates at 100 ms delay, p95 | 107 ms | 37 ms |
 | Room for 4,096 waiting connections instead of 128 ([#8](https://github.com/bytestreme/crustank/issues/8)) | 4,000 players connect at once, the last one is in | 2.3–4.2 s | 0.08 s |
+| WebTransport instead of WebSocket ([#13](https://github.com/bytestreme/crustank/issues/13)) | pauses of 100 ms and more at 3% of packets lost, per player a minute | 54 | 0.4 |
 | Prediction in the browser | key press to movement at 200 ms delay | 271 ms | 33 ms |
 
 ### tokio, epoll and io_uring
@@ -118,6 +122,38 @@ The step from tokio to epoll comes from threads that no longer wake each other. 
 
 `bench/load.sh io_uring 4000` repeats the measurement on a Linux machine with ten cores.
 
+### WebSocket and WebTransport on a bad network
+
+TCP delivers everything in order, so one lost packet holds back all the updates after it. WebTransport works over UDP and does not wait ([#13](https://github.com/bytestreme/crustank/issues/13)).
+
+Ten players, a minute each, 100 ms round trip:
+
+| Packets lost | | WebSocket | WebTransport |
+| --- | --- | --- | --- |
+| 0% | pauses of 100 ms or more, per player a minute | 0 | 0 |
+| 1% | pauses | 18 | 0.1 |
+| | the longest | 183 ms | 102 ms |
+| 3% | pauses | 54 | 0.4 |
+| | the longest | 354 ms | 102 ms |
+
+It costs the server more, because every packet is encrypted and every player has a QUIC connection to keep. Server on tokio, average of three runs:
+
+| | WebSocket | WebTransport |
+| --- | --- | --- |
+| Server CPU, 1,000 bots | 85% | 127% |
+| Server CPU, 4,000 bots | 195% | 298% |
+| Memory, 4,000 bots | 46 MB | 385 MB |
+
+The page tries WebTransport first and falls back to WebSocket. The epoll and io_uring transports serve only WebSocket.
+
+All WebTransport players share one UDP socket. With thousands of them Linux needs a larger limit for its buffer, or packets get lost on the server itself:
+
+```bash
+sudo sysctl -w net.core.rmem_max=4194304 net.core.wmem_max=4194304
+```
+
+`bench/loss.sh` repeats the first table, `PROTOCOL=webtransport bench/load.sh tokio 4000` the second.
+
 ### Repeat it
 
 To repeat a load test, raise the file limit in both terminals with `ulimit -n 20000`, start the server with `WORLD=256`, then:
@@ -130,7 +166,7 @@ The server prints tick times and traffic every five seconds, the bots print the 
 
 ## The neural network
 
-All bots connect over the same WebSocket and receive exactly what a player's browser receives.
+All bots connect the same way as a browser and receive exactly what it receives.
 
 The network looks at 265 numbers: its own tank, the four nearest enemies and how long each has stood still, incoming bullets, distances to walls, the next step of a route to the nearest enemy, and the walls around. Seven and a half times a second it picks one of ten actions: stand or drive in one of four directions, with or without firing. It has two hidden layers of 256 neurons and was trained for 120 million decisions with PPO, written here in PyTorch.
 
@@ -180,12 +216,12 @@ On the laptop above, five million decisions take a minute and a half, and the re
 | --- | --- |
 | `core` | game rules |
 | `proto`, `protocol` | message schema and the Rust types generated from it |
-| `server` | WebSocket server and game loop |
+| `server` | WebSocket and WebTransport server, game loop |
 | `wasm` | `core` for the browser |
 | `client` | the page: PixiJS, plain JavaScript |
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |
-| `bench` | load test for Linux |
+| `bench` | load and packet loss tests for Linux |
 | `gym` | training: Python module in Rust, PPO, tournament |
 
 ## Tests
@@ -204,4 +240,5 @@ for test in ppo rivals tournament; do .venv/bin/python gym/test_$test.py; done
 ## Not done yet
 
 - The server listens on 127.0.0.1 only.
+- The WebTransport certificate is made at start and is valid for two weeks. A server that runs longer needs a real one.
 - Your own bullets appear only after the server confirms the shot; only movement is predicted.

@@ -4,7 +4,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use crustank_core::{Area, BULLET_SIZE, Bullet, Crowd, Grid, TANK_SIZE, TILE, Tile};
+use crustank_core::{Area, BULLET_SIZE, Bullet, Crowd, Grid, TANK_SIZE, TILE, Tank, Tile};
 use crustank_protocol::{self as protocol, Place};
 
 use crate::wire;
@@ -123,6 +123,14 @@ impl Viewer {
         self.known.delta(world, self.id).map(wire::delta)
     }
 
+    pub fn snapshot(&mut self, world: &World) -> Option<Bytes> {
+        self.known.snapshot(world, self.id).map(wire::snapshot)
+    }
+
+    pub fn walls(&mut self, world: &World) -> Option<Bytes> {
+        self.known.walls(world, self.id).map(wire::walls)
+    }
+
     pub fn leaderboard(&mut self, world: &World) -> Option<Bytes> {
         let ranking = &world.ranking;
         if self.sent_ranking == Some(ranking.version) || !ranking.places.contains_key(&self.id) {
@@ -144,11 +152,7 @@ pub struct Known {
 
 impl Known {
     pub fn delta(&mut self, world: &World, me: u32) -> Option<protocol::Delta> {
-        if let Some(&index) = world.places.get(&me) {
-            let tank = &world.crowd.tanks[index];
-            self.area = Some(Area::around(tank.x, tank.y, world.size * TILE));
-        }
-        let area = self.area?;
+        let area = self.look(world, me)?;
         let mut delta = protocol::Delta {
             tick: world.tick as u32,
             ..Default::default()
@@ -161,18 +165,37 @@ impl Known {
         }
         self.add_tanks(world, area, &mut delta);
         self.add_bullets(world, area, &mut delta);
-        self.add_chunks(world, area, &mut delta);
+        delta.chunks = self.fresh_chunks(world, area);
         Some(delta)
+    }
+
+    pub fn snapshot(&mut self, world: &World, me: u32) -> Option<protocol::Snapshot> {
+        let area = self.look(world, me)?;
+        Some(protocol::Snapshot {
+            tick: world.tick as u32,
+            tanks: tanks_in(world, area).map(wire::tank).collect(),
+            bullets: bullets_in(world, area).map(wire::bullet).collect(),
+            ack: world.acks.get(&me).copied().unwrap_or_default(),
+        })
+    }
+
+    pub fn walls(&mut self, world: &World, me: u32) -> Option<protocol::Walls> {
+        let area = self.look(world, me)?;
+        let chunks = self.fresh_chunks(world, area);
+        (!chunks.is_empty()).then_some(protocol::Walls { chunks })
+    }
+
+    fn look(&mut self, world: &World, me: u32) -> Option<Area> {
+        if let Some(&index) = world.places.get(&me) {
+            let tank = &world.crowd.tanks[index];
+            self.area = Some(Area::around(tank.x, tank.y, world.size * TILE));
+        }
+        self.area
     }
 
     fn add_tanks(&mut self, world: &World, area: Area, delta: &mut protocol::Delta) {
         let mut visible = BTreeMap::new();
-        for index in area.candidates(&world.crowd.grid, TANK_SIZE) {
-            let tank = &world.crowd.tanks[index];
-            if !area.touches(tank.x, tank.y, TANK_SIZE) {
-                continue;
-            }
-            let tank = wire::tank(tank);
+        for tank in tanks_in(world, area).map(wire::tank) {
             if self.tanks.get(&tank.id) != Some(&tank) {
                 delta.tanks.push(tank);
             }
@@ -188,11 +211,7 @@ impl Known {
 
     fn add_bullets(&mut self, world: &World, area: Area, delta: &mut protocol::Delta) {
         let mut visible = BTreeSet::new();
-        for index in area.candidates(&world.bullet_grid, BULLET_SIZE) {
-            let bullet = &world.bullets[index];
-            if !area.touches(bullet.x, bullet.y, BULLET_SIZE) {
-                continue;
-            }
+        for bullet in bullets_in(world, area) {
             if !self.bullets.contains(&bullet.id) {
                 delta.bullets.push(wire::bullet(bullet));
             }
@@ -204,22 +223,34 @@ impl Known {
         self.bullets = visible;
     }
 
-    fn add_chunks(&mut self, world: &World, area: Area, delta: &mut protocol::Delta) {
+    fn fresh_chunks(&mut self, world: &World, area: Area) -> Vec<protocol::Chunk> {
+        let mut fresh = Vec::new();
         for index in chunks_in(area, world.size) {
             let version = world.chunk_versions[index];
             if self.chunks.get(&index) != Some(&version) {
-                delta
-                    .chunks
-                    .push(wire::chunk(&world.tiles, world.size, index));
+                fresh.push(wire::chunk(&world.tiles, world.size, index));
                 self.chunks.insert(index, version);
             }
         }
+        fresh
     }
+}
+
+fn tanks_in(world: &World, area: Area) -> impl Iterator<Item = &Tank> {
+    area.candidates(&world.crowd.grid, TANK_SIZE)
+        .map(|index| &world.crowd.tanks[index])
+        .filter(move |tank| area.touches(tank.x, tank.y, TANK_SIZE))
+}
+
+fn bullets_in(world: &World, area: Area) -> impl Iterator<Item = &Bullet> {
+    area.candidates(&world.bullet_grid, BULLET_SIZE)
+        .map(|index| &world.bullets[index])
+        .filter(move |bullet| area.touches(bullet.x, bullet.y, BULLET_SIZE))
 }
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{Direction, Tank, VIEW_TILES};
+    use crustank_core::{Direction, VIEW_TILES};
 
     use super::*;
 

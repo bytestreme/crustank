@@ -24,6 +24,14 @@ pub fn delta(delta: protocol::Delta) -> Bytes {
     encode(Kind::Delta(delta))
 }
 
+pub fn snapshot(snapshot: protocol::Snapshot) -> Bytes {
+    encode(Kind::Snapshot(snapshot))
+}
+
+pub fn walls(walls: protocol::Walls) -> Bytes {
+    encode(Kind::Walls(walls))
+}
+
 pub fn leaderboard(ranking: &Ranking, id: u32) -> Bytes {
     encode(Kind::Leaderboard(protocol::Leaderboard {
         players: ranking.places.len() as u32,
@@ -71,10 +79,22 @@ pub fn chunk(tiles: &[Tile], size: i32, index: usize) -> protocol::Chunk {
 }
 
 pub fn input(bytes: &[u8]) -> Option<Command> {
-    let message = ClientMessage::decode(bytes).ok()?;
-    let Some(client_message::Kind::Input(input)) = message.kind else {
-        return None;
-    };
+    match ClientMessage::decode(bytes).ok()?.kind? {
+        client_message::Kind::Input(input) => command(input),
+        client_message::Kind::Inputs(_) => None,
+    }
+}
+
+pub fn inputs(bytes: &[u8]) -> Vec<Command> {
+    match ClientMessage::decode(bytes).map(|message| message.kind) {
+        Ok(Some(client_message::Kind::Inputs(inputs))) => {
+            inputs.inputs.into_iter().filter_map(command).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn command(input: protocol::Input) -> Option<Command> {
     let direction = match input.direction {
         Some(value) => Some(match protocol::Direction::try_from(value).ok()? {
             protocol::Direction::Up => Direction::Up,

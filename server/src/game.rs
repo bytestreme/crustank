@@ -75,12 +75,18 @@ impl Publisher {
 #[derive(Default)]
 struct Commands {
     queues: BTreeMap<u32, VecDeque<Command>>,
+    received: BTreeMap<u32, u32>,
     inputs: Inputs,
     acks: BTreeMap<u32, u32>,
 }
 
 impl Commands {
     fn push(&mut self, id: u32, command: Command) {
+        let received = self.received.entry(id).or_default();
+        if command.sequence <= *received {
+            return;
+        }
+        *received = command.sequence;
         let queue = self.queues.entry(id).or_default();
         if queue.len() == QUEUE_LIMIT {
             queue.pop_front();
@@ -101,6 +107,7 @@ impl Commands {
 
     fn forget(&mut self, id: u32) {
         self.queues.remove(&id);
+        self.received.remove(&id);
         self.inputs.remove(&id);
         self.acks.remove(&id);
     }
@@ -430,6 +437,18 @@ mod tests {
         assert_eq!(summary.median, Duration::from_millis(7));
         assert_eq!(summary.p99, Duration::from_millis(7));
         assert_eq!(summary.max, Duration::from_millis(7));
+    }
+
+    #[test]
+    fn repeated_command_is_taken_once() {
+        let mut commands = Commands::default();
+        commands.push(1, command(1, Direction::Up));
+        commands.push(1, command(2, Direction::Down));
+        commands.push(1, command(1, Direction::Up));
+        commands.push(1, command(2, Direction::Down));
+        commands.push(1, command(3, Direction::Left));
+
+        assert_eq!(commands.queues[&1].len(), 3);
     }
 
     #[test]

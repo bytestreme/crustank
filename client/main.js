@@ -1,14 +1,17 @@
-const SERVER_URL = "ws://127.0.0.1:3000/ws";
+const SERVER = "127.0.0.1:3000";
 const PROTOCOL_VERSION = 9;
 const PARAMS = new URLSearchParams(location.search);
 const LAG = Number(PARAMS.get("lag") ?? 0);
 const PREDICT = PARAMS.get("predict") !== "0";
 const SMOOTH = PARAMS.get("smooth") !== "0";
 const REWIND = PARAMS.get("rewind") !== "0";
+const ONLY_WEBSOCKET = PARAMS.get("transport") === "websocket";
 
 const SCALE = 3;
 const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
+const REPEATED_INPUTS = 16;
+const WEBTRANSPORT_PATIENCE_MS = 3000;
 
 let TILE = 0;
 let FIELD_TILES = 0;
@@ -67,13 +70,14 @@ let own = null;
 let clockOffset = null;
 let shownBullets = [];
 let latest = null;
-let socket = null;
+let link = null;
 let myId = null;
 let shownTiles = null;
 let shownScores = "";
 let ServerMessage = null;
 let ClientMessage = null;
 let Delta = null;
+let Snapshot = null;
 let Leaderboard = null;
 
 start();
@@ -95,28 +99,146 @@ async function start() {
   ServerMessage = schema.lookupType("crustank.ServerMessage");
   ClientMessage = schema.lookupType("crustank.ClientMessage");
   Delta = schema.lookupType("crustank.Delta");
+  Snapshot = schema.lookupType("crustank.Snapshot");
   Leaderboard = schema.lookupType("crustank.Leaderboard");
-  connect();
+  await connect();
   setInterval(tick, TICK_MS);
   app.ticker.add(frame);
 }
 
-function connect() {
-  socket = new WebSocket(SERVER_URL);
+async function connect() {
+  link = (await openWebTransport()) ?? openWebSocket();
+}
+
+function showConnected(name) {
+  statusEl.textContent = `connected over ${name}`;
+  if (LAG > 0) {
+    statusEl.textContent += `, artificial delay ${LAG} ms`;
+  }
+}
+
+function showDisconnected() {
+  statusEl.textContent = "disconnected";
+}
+
+function openWebSocket() {
+  const socket = new WebSocket(`ws://${SERVER}/ws`);
   socket.binaryType = "arraybuffer";
-
-  socket.addEventListener("open", () => {
-    statusEl.textContent = LAG > 0 ? `connected, artificial delay ${LAG} ms` : "connected";
-  });
-
-  socket.addEventListener("close", () => {
-    statusEl.textContent = "disconnected";
-  });
-
+  socket.addEventListener("open", () => showConnected("WebSocket"));
+  socket.addEventListener("close", showDisconnected);
   socket.addEventListener("message", (event) => {
     const bytes = new Uint8Array(event.data);
     delayed(() => receive(bytes));
   });
+  return {
+    loses: false,
+    isOpen: () => socket.readyState === WebSocket.OPEN,
+    send: (bytes) => socket.send(bytes),
+    close: () => socket.close(),
+  };
+}
+
+async function openWebTransport() {
+  if (ONLY_WEBSOCKET || !("WebTransport" in window)) {
+    return null;
+  }
+  const hash = await certificateHash();
+  if (hash === null) {
+    return null;
+  }
+  const transport = new WebTransport(`https://${SERVER}/wt`, {
+    serverCertificateHashes: [{ algorithm: "sha-256", value: hash }],
+  });
+  let open = false;
+  transport.closed
+    .catch(() => {})
+    .finally(() => {
+      if (open) {
+        open = false;
+        showDisconnected();
+      }
+    });
+  const tooLate = new Promise((_, reject) => {
+    setTimeout(() => reject(new Error("no answer over UDP")), WEBTRANSPORT_PATIENCE_MS);
+  });
+  try {
+    await Promise.race([transport.ready, tooLate]);
+  } catch {
+    transport.close();
+    return null;
+  }
+  open = true;
+  showConnected("WebTransport");
+
+  const datagrams = transport.datagrams;
+  const writer = (datagrams.createWritable?.() ?? datagrams.writable).getWriter();
+  readDatagrams(datagrams.readable).catch(() => {});
+  readStreams(transport.incomingUnidirectionalStreams).catch(() => {});
+  return {
+    loses: true,
+    isOpen: () => open,
+    send: (bytes) => writer.write(bytes).catch(() => {}),
+    close: () => transport.close(),
+  };
+}
+
+async function certificateHash() {
+  try {
+    const answer = await fetch(`http://${SERVER}/certificate`);
+    if (!answer.ok) {
+      return null;
+    }
+    const pairs = (await answer.text()).match(/../g);
+    return Uint8Array.from(pairs, (pair) => Number.parseInt(pair, 16));
+  } catch {
+    return null;
+  }
+}
+
+async function readDatagrams(readable) {
+  const reader = readable.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      return;
+    }
+    delayed(() => receive(value));
+  }
+}
+
+async function readStreams(streams) {
+  const reader = streams.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      return;
+    }
+    readMessages(value).catch(() => {});
+  }
+}
+
+async function readMessages(stream) {
+  const reader = stream.getReader();
+  let left = new Uint8Array(0);
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      return;
+    }
+    const bytes = new Uint8Array(left.length + value.length);
+    bytes.set(left);
+    bytes.set(value, left.length);
+    left = bytes;
+    while (left.length >= 4) {
+      const end = 4 + new DataView(left.buffer, left.byteOffset).getUint32(0);
+      if (left.length < end) {
+        break;
+      }
+      const message = left.subarray(4, end);
+      left = left.subarray(end);
+      delayed(() => receive(message));
+    }
+  }
 }
 
 function delayed(action) {
@@ -132,7 +254,7 @@ function receive(bytes) {
   if (message.kind === "welcome") {
     if (message.welcome.protocol !== PROTOCOL_VERSION) {
       statusEl.textContent = "protocol version mismatch, reload the page";
-      socket.close();
+      link?.close();
       return;
     }
     myId = message.welcome.id;
@@ -150,11 +272,31 @@ function receive(bytes) {
     renderScores(Leaderboard.toObject(message.leaderboard, { defaults: true }));
     return;
   }
+  if (myId === null) {
+    return;
+  }
+  if (message.kind === "walls") {
+    message.walls.chunks.forEach(unpackChunk);
+    return;
+  }
+  if (message.kind === "snapshot") {
+    const snapshot = Snapshot.toObject(message.snapshot, { defaults: true });
+    if (latest !== null && snapshot.tick <= latest.tick) {
+      return;
+    }
+    latest = { tick: snapshot.tick, tanks: snapshot.tanks, bullets: snapshot.bullets };
+    settle(snapshot.ack);
+    return;
+  }
   const delta = Delta.toObject(message.delta, { defaults: true });
-  while (pending.length > 0 && pending[0].sequence <= delta.ack) {
+  applyDelta(delta);
+  settle(delta.ack);
+}
+
+function settle(ack) {
+  while (pending.length > 0 && pending[0].sequence <= ack) {
     pending.shift();
   }
-  applyDelta(delta);
   const alive = latest.tanks.some((tank) => tank.id === myId);
   infoEl.textContent = alive
     ? `you are player ${myId}, tick ${latest.tick}, unconfirmed commands: ${pending.length}`
@@ -349,12 +491,15 @@ window.addEventListener("blur", () => {
 });
 
 function tick() {
-  if (socket === null || socket.readyState !== WebSocket.OPEN) {
+  if (link === null || !link.isOpen()) {
     return;
   }
   const direction = held.length > 0 ? held[held.length - 1] : null;
   const idle = direction === null && !firing;
   if (idle && wasIdle) {
+    if (link.loses && pending.length > 0) {
+      sendPending();
+    }
     return;
   }
   wasIdle = idle;
@@ -374,8 +519,18 @@ function tick() {
     retarget();
   }
 
-  const bytes = ClientMessage.encode({ input }).finish();
-  delayed(() => socket.send(bytes));
+  if (link.loses) {
+    sendPending();
+  } else {
+    const bytes = ClientMessage.encode({ input }).finish();
+    delayed(() => link.send(bytes));
+  }
+}
+
+function sendPending() {
+  const inputs = pending.slice(-REPEATED_INPUTS);
+  const bytes = ClientMessage.encode({ inputs: { inputs } }).finish();
+  delayed(() => link.send(bytes));
 }
 
 function seenTick() {

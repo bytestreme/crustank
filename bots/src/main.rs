@@ -1,4 +1,5 @@
 mod feed;
+mod link;
 mod net;
 mod pauses;
 
@@ -13,19 +14,12 @@ use std::{
 
 use crustank_core::TICK_RATE;
 use crustank_pilot::{Decision, hunter::Hunter, sight::Sight, wanderer::Wanderer};
-use crustank_protocol::{
-    ClientMessage, Input, ServerMessage, client_message::Kind, server_message,
-};
-use futures_util::{SinkExt, StreamExt};
-use prost::Message as _;
+use crustank_protocol::{Input, ServerMessage, server_message::Kind};
 use tokio::time::{interval, sleep};
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{Message, protocol::WebSocketConfig},
-};
 
 use crate::{
     feed::{Feed, wire_direction},
+    link::Network,
     net::{Net, NetPilot},
     pauses::Pauses,
 };
@@ -35,7 +29,6 @@ const DEFAULT_URL: &str = "ws://127.0.0.1:3000/ws";
 const DEFAULT_NET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/nets/champion.onnx");
 const CONNECTS_PER_SECOND: u64 = 200;
 const REPORT_SECONDS: u64 = 5;
-const READ_BUFFER: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -99,6 +92,7 @@ async fn main() {
     let stats = Arc::new(Stats::default());
 
     println!("starting {count} bots in {mode:?} mode against {url}");
+    let network = Arc::new(Network::new(url).await.expect("server is reachable"));
     tokio::spawn(report(mode, Arc::clone(&stats)));
     for index in 0..count {
         let seed = index + 1;
@@ -108,7 +102,14 @@ async fn main() {
             (None, _) => Pilot::Wanderer(Wanderer::new(seed)),
         };
         let watching = mode != Mode::Load;
-        tokio::spawn(bot(pilot, watching, url.clone(), Arc::clone(&stats)));
+        let network = Arc::clone(&network);
+        tokio::spawn(bot(
+            pilot,
+            watching,
+            network,
+            index as usize,
+            Arc::clone(&stats),
+        ));
         if (index + 1) % CONNECTS_PER_SECOND == 0 {
             sleep(Duration::from_secs(1)).await;
         }
@@ -117,49 +118,56 @@ async fn main() {
     tokio::signal::ctrl_c().await.unwrap();
 }
 
-async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
-    let config = WebSocketConfig::default().read_buffer_size(READ_BUFFER);
-    let Ok((socket, _)) = connect_async_with_config(&url, Some(config), true).await else {
-        stats.failed.fetch_add(1, Ordering::Relaxed);
-        return;
+async fn bot(
+    mut pilot: Pilot,
+    watching: bool,
+    network: Arc<Network>,
+    number: usize,
+    stats: Arc<Stats>,
+) {
+    let mut link = match network.connect(number).await {
+        Ok(link) => link,
+        Err(error) => {
+            if stats.failed.fetch_add(1, Ordering::Relaxed) == 0 {
+                eprintln!("cannot connect: {error}");
+            }
+            return;
+        }
     };
     stats.connected.fetch_add(1, Ordering::Relaxed);
 
-    let (mut outgoing, mut incoming) = socket.split();
     let mut feed = Feed::new();
     let mut sequence = 0;
-    let mut updated: Option<Instant> = None;
+    let mut updated: Option<(u32, Instant)> = None;
     let mut ticker = interval(Duration::from_micros(1_000_000 / TICK_RATE));
 
     loop {
         tokio::select! {
-            message = incoming.next() => match message {
-                Some(Ok(Message::Binary(bytes))) => {
-                    stats.received_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    stats.received_messages.fetch_add(1, Ordering::Relaxed);
-                    let Ok(message) = ServerMessage::decode(bytes) else {
-                        continue;
-                    };
-                    if let Some(server_message::Kind::Delta(_)) = &message.kind {
-                        let now = Instant::now();
-                        if let Some(before) = updated.replace(now) {
-                            stats.pauses.record(now - before);
-                        }
-                    }
-                    if watching {
-                        let before = feed.score;
-                        let alive = feed.sight.own().is_some();
-                        feed.apply(message);
-                        let gained = feed.score.saturating_sub(before);
-                        stats.kills.fetch_add(u64::from(gained), Ordering::Relaxed);
-                        if alive && feed.sight.own().is_none() {
-                            stats.deaths.fetch_add(1, Ordering::Relaxed);
-                        }
+            received = link.receive() => {
+                let Some((message, size)) = received else {
+                    break;
+                };
+                stats.received_bytes.fetch_add(size as u64, Ordering::Relaxed);
+                stats.received_messages.fetch_add(1, Ordering::Relaxed);
+                if let Some(tick) = tick_of(&message)
+                    && updated.is_none_or(|(before, _)| tick > before)
+                {
+                    let now = Instant::now();
+                    if let Some((_, before)) = updated.replace((tick, now)) {
+                        stats.pauses.record(now - before);
                     }
                 }
-                Some(Ok(_)) => {}
-                _ => break,
-            },
+                if watching {
+                    let before = feed.score;
+                    let alive = feed.sight.own().is_some();
+                    feed.apply(message);
+                    let gained = feed.score.saturating_sub(before);
+                    stats.kills.fetch_add(u64::from(gained), Ordering::Relaxed);
+                    if alive && feed.sight.own().is_none() {
+                        stats.deaths.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
             _ = ticker.tick() => {
                 let decision = pilot.decide(&feed.sight);
                 feed.sent(decision.fire);
@@ -170,8 +178,7 @@ async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
                     sequence,
                     seen_tick: if decision.fire { feed.sight.tick } else { 0 },
                 };
-                let bytes = ClientMessage { kind: Some(Kind::Input(input)) }.encode_to_vec();
-                if outgoing.send(Message::Binary(bytes.into())).await.is_err() {
+                if !link.send(input).await {
                     break;
                 }
                 stats.sent_messages.fetch_add(1, Ordering::Relaxed);
@@ -180,6 +187,14 @@ async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
     }
 
     stats.connected.fetch_sub(1, Ordering::Relaxed);
+}
+
+fn tick_of(message: &ServerMessage) -> Option<u32> {
+    match &message.kind {
+        Some(Kind::Delta(delta)) => Some(delta.tick),
+        Some(Kind::Snapshot(snapshot)) => Some(snapshot.tick),
+        _ => None,
+    }
 }
 
 async fn report(mode: Mode, stats: Arc<Stats>) {
