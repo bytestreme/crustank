@@ -51,7 +51,20 @@ cargo run --release -p crustank-bots -- 5 net
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, change `SERVER` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+
+## Run it on a server
+
+On a fresh Ubuntu 24.04, x64:
+
+```bash
+git clone https://github.com/bytestreme/crustank.git
+sudo crustank/deploy/install.sh
+```
+
+The script downloads the programs that GitHub Actions built from `main`, opens the port in the firewall, and starts three services: the game, a few bots with the network, and the flood shield. Settings are in `/etc/crustank.env`. Run the script again to update.
+
+Point a page on your own machine at it: `http://127.0.0.1:8080/?server=<address>:3000`.
 
 ## How it works
 
@@ -281,6 +294,7 @@ Training keeps snapshots along the way, more often at the start. The picture abo
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |
 | `shield`, `shield-ebpf` | flood protection: the loader and the program for the kernel |
+| `deploy` | services and the install script for a server |
 | `bench` | load, packet loss and flood tests for Linux |
 | `gym` | training: Python module in Rust, PPO, tournament |
 

@@ -51,11 +51,27 @@ jobs:
           tool: cargo-binstall
       - run: cargo binstall --no-confirm bpf-linker
       - run: cargo build --locked --release -p crustank-server -p crustank-bots -p crustank-shield
+      - run: tar -czf crustank-linux-x64.tar.gz -C target/release crustank-server crustank-bots crustank-shield
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:
           name: crustank-linux-x64
-          path: |
-            target/release/crustank-server
-            target/release/crustank-bots
-            target/release/crustank-shield
+          path: crustank-linux-x64.tar.gz
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, page, programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: crustank-linux-x64
+      - run: gh release view latest || gh release create latest --prerelease --title "Latest build" --notes "-"
+      - run: gh release upload latest crustank-linux-x64.tar.gz --clobber
+      - run: gh release edit latest --notes "Programs for Linux x64, built from $GITHUB_SHA."

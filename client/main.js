@@ -1,6 +1,6 @@
-const SERVER = "127.0.0.1:3000";
 const PROTOCOL_VERSION = 9;
 const PARAMS = new URLSearchParams(location.search);
+const SERVER = PARAMS.get("server") ?? "127.0.0.1:3000";
 const LAG = Number(PARAMS.get("lag") ?? 0);
 const PREDICT = PARAMS.get("predict") !== "0";
 const SMOOTH = PARAMS.get("smooth") !== "0";
