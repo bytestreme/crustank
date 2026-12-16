@@ -126,7 +126,7 @@ h1 {
   background: var(--bad);
 }
 
-nav {
+.switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 3px;
@@ -135,7 +135,7 @@ nav {
   background: var(--card);
 }
 
-nav a {
+.switch a {
   padding: 6px;
   border-radius: 7px;
   color: var(--quiet);
@@ -143,11 +143,11 @@ nav a {
   text-decoration: none;
 }
 
-nav a:hover {
+.switch a:hover {
   color: var(--text);
 }
 
-nav a.current {
+.switch a.current {
   background: var(--line);
   color: var(--text);
 }
@@ -157,6 +157,18 @@ nav a.current {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--card);
+}
+
+.card .switch {
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #12161a;
+  font-size: 12px;
+}
+
+.card .switch a {
+  padding: 3px;
+  border-radius: 5px;
 }
 
 .card h2 {

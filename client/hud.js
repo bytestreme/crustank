@@ -132,10 +132,16 @@ function createHud() {
       const pill = element("status");
       pill.textContent = state === "open" ? "connected" : state;
       pill.className = `pill ${state === "open" ? "open" : state === "disconnected" ? "closed" : ""}`;
-      element("transport").textContent = name ?? "";
+      for (const way of ["WebTransport", "WebSocket"]) {
+        element(way.toLowerCase()).classList.toggle("current", way === name);
+      }
       if (state === "open") {
         notice.classList.add("hidden");
       }
+    },
+
+    delay(millis) {
+      element("delay").textContent = millis > 0 ? `+${millis} ms` : "";
     },
 
     say,

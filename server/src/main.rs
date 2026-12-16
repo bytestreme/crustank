@@ -63,7 +63,7 @@ impl Transport {
         listener: TcpListener,
         game: Game,
         field_tiles: u32,
-        webtransport: wt::Settings,
+        webtransport: Option<wt::Settings>,
     ) {
         match self {
             Self::Tokio => runtime::serve(listener, game, field_tiles, webtransport),
@@ -105,10 +105,10 @@ fn main() {
         listener.local_addr().unwrap()
     );
 
-    let webtransport = wt::Settings {
-        address: webtransport_address(listener.local_addr().unwrap()),
-        files: certificate_files(),
-    };
+    let webtransport = webtransport_address(listener.local_addr().unwrap());
+    let webtransport = wt::Settings::bind(webtransport, certificate_files())
+        .inspect_err(|error| eprintln!("no WebTransport, only WebSocket: {error}"))
+        .ok();
     transport.serve(listener, Game::new(world), field_tiles, webtransport);
 }
 
@@ -179,11 +179,7 @@ mod tests {
         let world = State::with_map(Map::empty(SIZE as i32), vec![(0, 0), (64, 64)]);
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        let webtransport = wt::Settings {
-            address,
-            files: None,
-        };
-        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE, webtransport));
+        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE, None));
         address
     }
 

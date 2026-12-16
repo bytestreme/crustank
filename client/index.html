@@ -17,7 +17,7 @@
         <h1>crustank</h1>
         <span id="status" class="pill">connecting</span>
       </header>
-      <nav>
+      <nav class="switch">
         <a id="play">Play</a>
         <a id="watch">Watch the map</a>
       </nav>
@@ -26,7 +26,11 @@
         <ol id="scores"></ol>
       </section>
       <section class="card">
-        <h2><span>Network</span><span id="transport"></span></h2>
+        <h2><span>Network</span><span id="delay"></span></h2>
+        <div class="switch" title="Change the way the page talks to the server. You come back as a new player.">
+          <a id="webtransport">WebTransport</a>
+          <a id="websocket">WebSocket</a>
+        </div>
         <canvas id="graph" title="One bar is one update, its height is its size. Orange came late, red was lost, purple was held back by the server."></canvas>
         <dl>
           <div><dt>fps</dt><dd id="fps">–</dd></div>

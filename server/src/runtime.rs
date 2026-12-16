@@ -135,18 +135,21 @@ pub async fn serve(
     listener: TcpListener,
     game: Game,
     field_tiles: u32,
-    webtransport: wt::Settings,
+    webtransport: Option<wt::Settings>,
 ) {
     let (worlds, _) = watch::channel(Arc::new(World::default()));
     let (events, inbox) = mpsc::channel(EVENT_BATCH);
     tokio::spawn(play(game, inbox, worlds.clone()));
 
-    let door = match wt::Door::open(webtransport).await {
-        Ok(door) => Some(door),
-        Err(error) => {
-            eprintln!("no WebTransport, only WebSocket: {error}");
-            None
-        }
+    let door = match webtransport {
+        Some(settings) => match wt::Door::open(settings).await {
+            Ok(door) => Some(door),
+            Err(error) => {
+                eprintln!("no WebTransport, only WebSocket: {error}");
+                None
+            }
+        },
+        None => None,
     };
     let shared = Arc::new(Shared {
         field_tiles,

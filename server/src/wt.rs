@@ -37,10 +37,20 @@ const SILENCE: Duration = Duration::from_secs(10);
 const OWN_RENEWAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FILES_RENEWAL: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Settings {
-    pub address: SocketAddr,
-    pub files: Option<Files>,
+    socket: UdpSocket,
+    files: Option<Files>,
+}
+
+impl Settings {
+    pub fn bind(address: SocketAddr, files: Option<Files>) -> io::Result<Self> {
+        let socket = UdpSocket::bind(address)?;
+        let options = SockRef::from(&socket);
+        let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = options.set_send_buffer_size(SOCKET_BUFFER);
+        Ok(Self { socket, files })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +77,7 @@ impl Door {
         let identity = identity(settings.files.as_ref()).await?;
         let fingerprint = fingerprint(&identity);
         let config = ServerConfig::builder()
-            .with_bind_socket(roomy_socket(settings.address)?)
+            .with_bind_socket(settings.socket)
             .with_custom_transport(identity, transport()?)
             .build();
         let trust = match settings.files {
@@ -152,14 +162,6 @@ fn transport() -> Result<QuicTransportConfig, Box<dyn Error>> {
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(SILENCE.try_into()?));
     Ok(transport)
-}
-
-fn roomy_socket(address: SocketAddr) -> io::Result<UdpSocket> {
-    let socket = UdpSocket::bind(address)?;
-    let options = SockRef::from(&socket);
-    let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
-    let _ = options.set_send_buffer_size(SOCKET_BUFFER);
-    Ok(socket)
 }
 
 async fn greet(session: IncomingSession, shared: Arc<Shared>) {
@@ -314,14 +316,20 @@ mod tests {
     }
 
     fn start(world: State) -> SocketAddr {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (listener, settings) = both_ports();
         let address = listener.local_addr().unwrap();
-        let settings = Settings {
-            address,
-            files: None,
-        };
-        thread::spawn(move || runtime::serve(listener, Game::new(world), SIZE as u32, settings));
+        let game = Game::new(world);
+        thread::spawn(move || runtime::serve(listener, game, SIZE as u32, Some(settings)));
         address
+    }
+
+    fn both_ports() -> (TcpListener, Settings) {
+        loop {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            if let Ok(settings) = Settings::bind(listener.local_addr().unwrap(), None) {
+                return (listener, settings);
+            }
+        }
     }
 
     fn empty_world() -> State {
@@ -357,7 +365,7 @@ mod tests {
 
         async fn come(address: SocketAddr, path: &str) -> Self {
             let config = ClientConfig::builder()
-                .with_bind_default()
+                .with_bind_address("127.0.0.1:0".parse().unwrap())
                 .with_server_certificate_hashes([certificate(address).await])
                 .build();
             let endpoint = Endpoint::client(config).unwrap();
@@ -509,7 +517,7 @@ mod tests {
             .map(|at| u8::from_str_radix(&hash[at..at + 2], 16).unwrap())
             .collect();
         let config = ClientConfig::builder()
-            .with_bind_default()
+            .with_bind_address("127.0.0.1:0".parse().unwrap())
             .with_server_certificate_hashes([Sha256Digest::new(bytes.try_into().unwrap())])
             .build();
         let client = Endpoint::client(config).unwrap();
@@ -524,10 +532,7 @@ mod tests {
     }
 
     fn anywhere(files: Option<Files>) -> Settings {
-        Settings {
-            address: "127.0.0.1:0".parse().unwrap(),
-            files,
-        }
+        Settings::bind("127.0.0.1:0".parse().unwrap(), files).unwrap()
     }
 
     #[tokio::test]
@@ -611,7 +616,7 @@ mod tests {
     async fn other_paths_are_refused() {
         let address = start(empty_world());
         let config = ClientConfig::builder()
-            .with_bind_default()
+            .with_bind_address("127.0.0.1:0".parse().unwrap())
             .with_server_certificate_hashes([certificate(address).await])
             .build();
 

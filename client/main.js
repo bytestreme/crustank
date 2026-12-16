@@ -98,16 +98,32 @@ let Leaderboard = null;
 
 start();
 
-function showModes() {
+function address(changes) {
   const params = new URLSearchParams(location.search);
-  params.delete("watch");
-  const rest = params.toString();
-  const playEl = document.getElementById("play");
-  const watchEl = document.getElementById("watch");
-  playEl.href = rest === "" ? location.pathname : `?${rest}`;
-  watchEl.href = rest === "" ? "?watch" : `?watch&${rest}`;
-  (WATCH ? watchEl : playEl).className = "current";
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) {
+      params.delete(name);
+    } else {
+      params.set(name, value);
+    }
+  }
+  const query = params.toString().replace(/=(?=&|$)/g, "");
+  return query === "" ? location.pathname : `?${query}`;
+}
+
+function showModes() {
+  const links = {
+    play: { watch: null },
+    watch: { watch: "" },
+    webtransport: { transport: null },
+    websocket: { transport: "websocket" },
+  };
+  for (const [id, changes] of Object.entries(links)) {
+    document.getElementById(id).href = address(changes);
+  }
+  document.getElementById(WATCH ? "watch" : "play").className = "current";
   document.getElementById("keys").hidden = WATCH;
+  hud.delay(LAG);
 }
 
 async function start() {
@@ -142,7 +158,7 @@ async function connect() {
 }
 
 function showConnected(name) {
-  hud.link("open", LAG > 0 ? `${name}, +${LAG} ms` : name);
+  hud.link("open", name);
 }
 
 function showDisconnected() {
