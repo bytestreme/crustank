@@ -106,11 +106,11 @@ function connect() {
   socket.binaryType = "arraybuffer";
 
   socket.addEventListener("open", () => {
-    statusEl.textContent = LAG > 0 ? `подключено, искусственная задержка ${LAG} мс` : "подключено";
+    statusEl.textContent = LAG > 0 ? `connected, artificial delay ${LAG} ms` : "connected";
   });
 
   socket.addEventListener("close", () => {
-    statusEl.textContent = "отключено";
+    statusEl.textContent = "disconnected";
   });
 
   socket.addEventListener("message", (event) => {
@@ -131,7 +131,7 @@ function receive(bytes) {
   const message = ServerMessage.decode(bytes);
   if (message.kind === "welcome") {
     if (message.welcome.protocol !== PROTOCOL_VERSION) {
-      statusEl.textContent = "версия протокола не совпадает, обнови страницу";
+      statusEl.textContent = "protocol version mismatch, reload the page";
       socket.close();
       return;
     }
@@ -157,8 +157,8 @@ function receive(bytes) {
   applyDelta(delta);
   const alive = latest.tanks.some((tank) => tank.id === myId);
   infoEl.textContent = alive
-    ? `ты игрок ${myId}, тик ${latest.tick}, команд без ответа: ${pending.length}`
-    : `ты игрок ${myId}, подбит, скоро вернёшься`;
+    ? `you are player ${myId}, tick ${latest.tick}, unconfirmed commands: ${pending.length}`
+    : `you are player ${myId}, destroyed, back in a moment`;
   remember(latest);
   reconcile();
 }
@@ -476,9 +476,9 @@ function renderScores(board) {
     places.push(board.own);
   }
   const lines = [
-    `игроков: ${board.players}`,
+    `players: ${board.players}`,
     ...places.map(({ place, id, score }) => {
-      const name = id === myId ? `игрок ${id} (ты)` : `игрок ${id}`;
+      const name = id === myId ? `player ${id} (you)` : `player ${id}`;
       return `${place}. ${name}: ${score}`;
     }),
   ];
