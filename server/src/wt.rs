@@ -588,16 +588,23 @@ mod tests {
 
         spectator.drive(Direction::Right, 1..=1);
         let deadline = Instant::now() + PATIENCE;
-        let ids = loop {
+        let seen = loop {
             assert!(Instant::now() < deadline);
             let snapshot = spectator.snapshot().await;
             if snapshot.tanks.len() == 2 {
-                break [snapshot.tanks[0].id, snapshot.tanks[1].id];
+                break snapshot;
+            }
+        };
+        let ids = [seen.tanks[0].id, seen.tanks[1].id];
+        let later = loop {
+            let snapshot = first.snapshot().await;
+            if snapshot.tick > seen.tick {
+                break snapshot;
             }
         };
 
         assert!(ids.contains(&first.id) && ids.contains(&second.id));
-        assert_eq!(first.snapshot().await.tanks.len(), 2);
+        assert_eq!(later.tanks.len(), 2);
     }
 
     #[tokio::test]
