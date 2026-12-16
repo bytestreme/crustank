@@ -29,6 +29,6 @@ TICKS=$(($(getconf CLK_TCK) * SECONDS_MEASURED))
 USER_SHARE=$(((USER_AFTER - USER_BEFORE) * 100 / TICKS))
 KERNEL_SHARE=$(((KERNEL_AFTER - KERNEL_BEFORE) * 100 / TICKS))
 MEMORY=$(awk '/VmRSS/{print int($2 / 1024)}' /proc/$SERVER/status)
-DELIVERED=$(grep '^bots' "$LOG/bots" | tail -1 | sed -E 's/^bots: ([0-9]+) connected.* ([0-9]+) msg\/s in.*/\1 connected, \2 msg\/s each/')
+DELIVERED=$(grep '^bots: [0-9]' "$LOG/bots" | tail -1 | sed -E 's/^bots: ([0-9]+) connected.* ([0-9]+) msg\/s in.*/\1 connected, \2 msg\/s each/')
 TICK=$(grep '^tick' "$LOG/server" | tail -1 | sed -E 's/.*(median [0-9.]+ ms, p99 [0-9.]+ ms).*/\1/')
 echo "$TRANSPORT, $BOTS bots: cpu $((USER_SHARE + KERNEL_SHARE))% (program $USER_SHARE%, kernel $KERNEL_SHARE%), $MEMORY MB, tick $TICK, $DELIVERED"
