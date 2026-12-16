@@ -5,20 +5,38 @@ use std::{
 
 pub const REPORT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    WebSocket,
+    WebTransport,
+}
+
 #[derive(Default)]
 pub struct Stats {
-    clients: AtomicU64,
+    websockets: AtomicU64,
+    webtransports: AtomicU64,
     bytes: AtomicU64,
     messages: AtomicU64,
 }
 
 impl Stats {
-    pub fn connected(&self) {
-        self.clients.fetch_add(1, Relaxed);
+    pub fn connected(&self, protocol: Protocol) {
+        self.connections(protocol).fetch_add(1, Relaxed);
     }
 
-    pub fn disconnected(&self) {
-        self.clients.fetch_sub(1, Relaxed);
+    pub fn disconnected(&self, protocol: Protocol) {
+        self.connections(protocol).fetch_sub(1, Relaxed);
+    }
+
+    pub fn open(&self, protocol: Protocol) -> u64 {
+        self.connections(protocol).load(Relaxed)
+    }
+
+    fn connections(&self, protocol: Protocol) -> &AtomicU64 {
+        match protocol {
+            Protocol::WebSocket => &self.websockets,
+            Protocol::WebTransport => &self.webtransports,
+        }
     }
 
     pub fn sent(&self, bytes: usize) {
@@ -29,7 +47,7 @@ impl Stats {
     pub fn report(&self) {
         let bytes = self.bytes.swap(0, Relaxed);
         let messages = self.messages.swap(0, Relaxed);
-        let clients = self.clients.load(Relaxed);
+        let clients = self.open(Protocol::WebSocket) + self.open(Protocol::WebTransport);
         if let (Some(bytes), Some(messages)) =
             (bytes.checked_div(clients), messages.checked_div(clients))
         {

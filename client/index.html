@@ -44,6 +44,8 @@
           <div><dt>out</dt><dd id="out-bytes">–</dd></div>
           <div><dt>in</dt><dd id="in-messages">–</dd></div>
           <div><dt>out</dt><dd id="out-messages">–</dd></div>
+          <div title="Average size of a message without the headers of the network"><dt>in</dt><dd id="in-size">–</dd></div>
+          <div title="Average size of a message without the headers of the network"><dt>out</dt><dd id="out-size">–</dd></div>
           <div title="Updates that never arrived"><dt>loss</dt><dd id="loss">–</dd></div>
           <div title="Updates the server held back because the connection was not keeping up"><dt>choke</dt><dd id="choke">–</dd></div>
         </dl>
@@ -51,7 +53,9 @@
       <section class="card" id="server" hidden>
         <h2><span>Server</span><span id="cores"></span></h2>
         <dl>
-          <div class="wide" title="The server has 33 ms for every tick"><dt>tick</dt><dd id="tick-time">–</dd></div>
+          <div class="wide" title="Open connections of players and spectators. WS is WebSocket, the bots on the server use it; WT is WebTransport."><dt>connections</dt><dd id="connections">–</dd></div>
+          <div title="Ticks the server really made, 30 is the goal"><dt>ticks</dt><dd id="tick-rate">–</dd></div>
+          <div title="The work of one tick; the server has 33 ms for it"><dt>one takes</dt><dd id="tick-time">–</dd></div>
         </dl>
         <div id="machine" hidden>
           <div class="gauges">

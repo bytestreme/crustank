@@ -94,7 +94,7 @@ Settings are in `/etc/crustank.env`. Run the script again to update.
 
 **Cheating.** Clients send key presses, never positions. The server takes one command per player per tick, so sending commands faster does not make a tank faster.
 
-The page shows how the connection is doing, in the spirit of `net_graph`: ping, traffic both ways, **loss** (updates that never arrived) and **choke** (updates the server held back because the connection was not keeping up; only the server knows about those). On the graph one bar is one update: orange came late, red was lost, purple was held back. Next to it are the figures of the server, its machine, and the flood shield.
+The page shows how the connection is doing, in the spirit of `net_graph`: ping, traffic both ways, the size of a message, **loss** (updates that never arrived) and **choke** (updates the server held back because the connection was not keeping up; only the server knows about those). On the graph one bar is one update: orange came late, red was lost, purple was held back. Next to it are the figures of the server (open connections, ticks a second, the time one takes), its machine, and the flood shield.
 
 To see what each part does, add an artificial delay and switch the parts off one by one: `http://127.0.0.1:8080/?lag=200&predict=0`. The switches are `lag` (round trip in ms), `predict=0`, `smooth=0`, `rewind=0` and `transport=websocket`.
 

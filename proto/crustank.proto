@@ -130,6 +130,9 @@ message Status {
   uint32 spectators = 3;
   Machine machine = 4;
   Shield shield = 5;
+  uint32 ticks_per_second = 6;
+  uint32 websockets = 7;
+  uint32 webtransports = 8;
 }
 
 message Inputs {

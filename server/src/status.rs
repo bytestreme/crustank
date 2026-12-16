@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     env, fs,
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
@@ -6,14 +7,24 @@ use std::{
 
 use crustank_protocol::{Machine, Shield, Status};
 
-use crate::view::World;
+use crate::{
+    stats::{Protocol, Stats},
+    view::World,
+};
 
 const STALE: Duration = Duration::from_secs(5);
 const KB_IN_MB: u64 = 1024;
+const PACE_WINDOW: Duration = Duration::from_secs(5);
 
 pub struct Reporter {
     shield: Option<PathBuf>,
     before: Option<Counters>,
+    pace: Pace,
+}
+
+#[derive(Default)]
+struct Pace {
+    marks: VecDeque<(Instant, u64)>,
 }
 
 struct Counters {
@@ -40,16 +51,20 @@ impl Reporter {
         Self {
             shield: env::var_os("SHIELD").map(PathBuf::from),
             before: None,
+            pace: Pace::default(),
         }
     }
 
-    pub fn status(&mut self, world: &World, spectators: usize) -> Status {
+    pub fn status(&mut self, world: &World, spectators: usize, stats: &Stats) -> Status {
         Status {
             tick_micros: world.tick_time.as_micros() as u32,
             players: world.ranking.places.len() as u32,
             spectators: spectators as u32,
             machine: self.machine(),
             shield: self.shield(),
+            websockets: stats.open(Protocol::WebSocket) as u32,
+            webtransports: stats.open(Protocol::WebTransport) as u32,
+            ticks_per_second: self.pace.per_second(Instant::now(), world.tick),
         }
     }
 
@@ -86,6 +101,23 @@ impl Reporter {
             return None;
         }
         shield(&fs::read_to_string(path).ok()?)
+    }
+}
+
+impl Pace {
+    fn per_second(&mut self, now: Instant, tick: u64) -> u32 {
+        self.marks.push_back((now, tick));
+        while let Some(&(at, _)) = self.marks.get(1)
+            && now - at >= PACE_WINDOW
+        {
+            self.marks.pop_front();
+        }
+        let (at, before) = self.marks[0];
+        let seconds = (now - at).as_secs_f64();
+        if seconds == 0.0 {
+            return 0;
+        }
+        (tick.saturating_sub(before) as f64 / seconds).round() as u32
     }
 }
 
@@ -185,6 +217,20 @@ fn shield(state: &str) -> Option<Shield> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pace_is_the_number_of_ticks_that_really_passed() {
+        let mut pace = Pace::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+
+        assert_eq!(pace.per_second(at(0), 100), 0);
+        assert_eq!(pace.per_second(at(1), 130), 30);
+        assert_eq!(pace.per_second(at(5), 250), 30);
+
+        assert_eq!(pace.per_second(at(10), 300), 10);
+        assert_eq!(pace.marks.len(), 2);
+    }
 
     #[test]
     fn cpu_counts_everything_but_idle_and_waiting_as_work() {

@@ -10,6 +10,7 @@ use crate::{
     client::{Client, Gone},
     event_loop::{Door, Shared},
     game::Event,
+    stats::Protocol,
     view::World,
 };
 
@@ -132,7 +133,7 @@ impl<'a> Worker<'a> {
             && seat.client.is_playing()
         {
             self.events.push(Event::Leave(id));
-            self.shared.stats.disconnected();
+            self.shared.stats.disconnected(Protocol::WebSocket);
             println!("player {id} disconnected");
         }
     }

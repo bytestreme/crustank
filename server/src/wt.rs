@@ -23,6 +23,7 @@ use wtransport::{
 
 use crate::{
     runtime::{Shared, Visit, fresh},
+    stats::Protocol,
     wire,
 };
 
@@ -173,8 +174,8 @@ async fn greet(session: IncomingSession, shared: Arc<Shared>) {
         None => (request.path(), None),
     };
     let visit = match path {
-        PLAY => Visit::player(shared, wire::profile(query)),
-        WATCH => match Visit::spectator(shared) {
+        PLAY => Visit::player(shared, Protocol::WebTransport, wire::profile(query)),
+        WATCH => match Visit::spectator(shared, Protocol::WebTransport) {
             Some(visit) => visit,
             None => return request.too_many_requests().await,
         },
@@ -457,6 +458,31 @@ mod tests {
         assert!(second.tick > first.tick);
         assert_eq!(first.tanks[0].id, player.id);
         assert_eq!(second.tanks, first.tanks);
+    }
+
+    #[tokio::test]
+    async fn status_counts_open_connections() {
+        let address = start(empty_world());
+        let mut player = Player::join(address).await;
+        let spectator = Player::come(address, WATCH).await;
+
+        wait_for(&mut player, 2).await;
+        drop(spectator);
+
+        wait_for(&mut player, 1).await;
+    }
+
+    async fn wait_for(player: &mut Player, connections: u32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Kind::Status(status) = player.reliable().await {
+                assert_eq!(status.websockets, 0);
+                if status.webtransports == connections {
+                    return;
+                }
+            }
+        }
     }
 
     #[tokio::test]
