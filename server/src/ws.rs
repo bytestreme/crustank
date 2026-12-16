@@ -13,6 +13,7 @@ use axum::{
 use crate::{
     READ_BUFFER,
     runtime::{Shared, Visit, fresh},
+    stats::Protocol,
     wire,
 };
 
@@ -23,12 +24,12 @@ pub async fn play(
 ) -> Response {
     open(
         upgrade,
-        Visit::player(shared, wire::profile(query.as_deref())),
+        Visit::player(shared, Protocol::WebSocket, wire::profile(query.as_deref())),
     )
 }
 
 pub async fn watch(upgrade: WebSocketUpgrade, State(shared): State<Arc<Shared>>) -> Response {
-    match Visit::spectator(shared) {
+    match Visit::spectator(shared, Protocol::WebSocket) {
         Some(visit) => open(upgrade, visit),
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }

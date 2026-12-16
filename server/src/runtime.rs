@@ -24,7 +24,7 @@ use tokio::{
 
 use crate::{
     game::{Command, Event, Game, Profile, TICK},
-    stats::{REPORT, Stats},
+    stats::{Protocol, REPORT, Stats},
     status::Reporter,
     view::{Viewer, World},
     wire::{self, Request},
@@ -49,24 +49,27 @@ pub struct Shared {
 pub struct Visit {
     pub shared: Arc<Shared>,
     id: u32,
+    protocol: Protocol,
     profile: Profile,
     spectator: Option<OwnedSemaphorePermit>,
 }
 
 impl Visit {
-    pub fn player(shared: Arc<Shared>, profile: Profile) -> Self {
+    pub fn player(shared: Arc<Shared>, protocol: Protocol, profile: Profile) -> Self {
         Self {
             id: shared.last_id.fetch_add(1, Ordering::Relaxed) + 1,
+            protocol,
             profile,
             spectator: None,
             shared,
         }
     }
 
-    pub fn spectator(shared: Arc<Shared>) -> Option<Self> {
+    pub fn spectator(shared: Arc<Shared>, protocol: Protocol) -> Option<Self> {
         let place = Arc::clone(&shared.spectators).try_acquire_owned().ok()?;
         Some(Self {
             id: 0,
+            protocol,
             profile: Profile::default(),
             spectator: Some(place),
             shared,
@@ -92,7 +95,7 @@ impl Visit {
     }
 
     pub async fn begin(&self) {
-        self.shared.stats.connected();
+        self.shared.stats.connected(self.protocol);
         if self.spectator.is_none() {
             println!("player {} connected", self.id);
             let event = Event::Join(self.id, self.profile);
@@ -127,7 +130,7 @@ impl Visit {
     }
 
     pub async fn end(self) {
-        self.shared.stats.disconnected();
+        self.shared.stats.disconnected(self.protocol);
         if self.spectator.is_none() {
             let _ = self.shared.events.send(Event::Leave(self.id)).await;
             println!("player {} disconnected", self.id);
@@ -236,7 +239,7 @@ async fn tell_status(shared: Arc<Shared>) {
         ticker.tick().await;
         let world = Arc::clone(&shared.worlds.borrow());
         let spectators = SPECTATORS - shared.spectators.available_permits();
-        let status = reporter.status(&world, spectators);
+        let status = reporter.status(&world, spectators, &shared.stats);
         shared.status.send_replace(wire::status(status));
     }
 }

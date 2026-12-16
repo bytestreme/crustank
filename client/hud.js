@@ -85,6 +85,7 @@ function createHud() {
       const { bytes, messages } = speed(traffic[way], now);
       text(`${way}-bytes`, `${(bytes / 1024).toFixed(1)} KB/s`);
       text(`${way}-messages`, `${messages.toFixed(0)} msg/s`);
+      text(`${way}-size`, messages > 0 ? `${(bytes / messages).toFixed(0)} B/msg` : "–");
     }
     if (pings.length > 0) {
       const average = pings.reduce((sum, ping) => sum + ping, 0) / pings.length;
@@ -205,9 +206,13 @@ function createHud() {
       }
     },
 
-    status({ tickMicros, players, spectators, machine, shield }) {
+    status({ tickMicros, ticksPerSecond, players, spectators, websockets, webtransports, machine, shield }) {
       element("server").hidden = false;
-      text("tick-time", `${(tickMicros / 1000).toFixed(2)} ms of 33`);
+      text("connections", `${websockets + webtransports} (${websockets} WS, ${webtransports} WT)`);
+      if (ticksPerSecond > 0) {
+        text("tick-rate", `${ticksPerSecond} /s`, ticksPerSecond < 28 ? "bad" : "");
+      }
+      text("tick-time", `${(tickMicros / 1000).toFixed(2)} ms`);
       element("players").textContent = `${players} playing${spectators > 0 ? `, ${spectators} watching` : ""}`;
 
       element("machine").hidden = !machine;

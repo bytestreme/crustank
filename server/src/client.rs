@@ -19,7 +19,7 @@ use crate::{
     READ_BUFFER,
     event_loop::Shared,
     game::{Event, Profile},
-    stats::Stats,
+    stats::{Protocol, Stats},
     view::{Viewer, World},
     wire::{self, Request},
 };
@@ -73,7 +73,7 @@ impl<S: Read + Write> Client<S> {
                 return Ok(());
             };
             events.push(Event::Join(self.id, self.profile.get()));
-            shared.stats.connected();
+            shared.stats.connected(Protocol::WebSocket);
             println!("player {} connected", self.id);
             let welcome = wire::welcome(self.id, shared.field_tiles);
             shared.stats.sent(welcome.len());
