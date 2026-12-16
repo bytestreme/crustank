@@ -1,5 +1,6 @@
 mod feed;
 mod net;
+mod pauses;
 
 use std::{
     env,
@@ -7,12 +8,14 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crustank_core::TICK_RATE;
 use crustank_pilot::{Decision, hunter::Hunter, sight::Sight, wanderer::Wanderer};
-use crustank_protocol::{ClientMessage, Input, ServerMessage, client_message::Kind};
+use crustank_protocol::{
+    ClientMessage, Input, ServerMessage, client_message::Kind, server_message,
+};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio::time::{interval, sleep};
@@ -24,6 +27,7 @@ use tokio_tungstenite::{
 use crate::{
     feed::{Feed, wire_direction},
     net::{Net, NetPilot},
+    pauses::Pauses,
 };
 
 const DEFAULT_BOTS: u64 = 100;
@@ -66,6 +70,7 @@ struct Stats {
     sent_messages: AtomicU64,
     kills: AtomicU64,
     deaths: AtomicU64,
+    pauses: Pauses,
 }
 
 #[tokio::main]
@@ -123,6 +128,7 @@ async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
     let (mut outgoing, mut incoming) = socket.split();
     let mut feed = Feed::new();
     let mut sequence = 0;
+    let mut updated: Option<Instant> = None;
     let mut ticker = interval(Duration::from_micros(1_000_000 / TICK_RATE));
 
     loop {
@@ -131,9 +137,16 @@ async fn bot(mut pilot: Pilot, watching: bool, url: String, stats: Arc<Stats>) {
                 Some(Ok(Message::Binary(bytes))) => {
                     stats.received_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     stats.received_messages.fetch_add(1, Ordering::Relaxed);
-                    if watching
-                        && let Ok(message) = ServerMessage::decode(bytes)
-                    {
+                    let Ok(message) = ServerMessage::decode(bytes) else {
+                        continue;
+                    };
+                    if let Some(server_message::Kind::Delta(_)) = &message.kind {
+                        let now = Instant::now();
+                        if let Some(before) = updated.replace(now) {
+                            stats.pauses.record(now - before);
+                        }
+                    }
+                    if watching {
                         let before = feed.score;
                         let alive = feed.sight.own().is_some();
                         feed.apply(message);
@@ -200,6 +213,9 @@ async fn report(mode: Mode, stats: Arc<Stats>) {
             );
         } else {
             println!("bots: 0 connected, {failed} failed");
+        }
+        if let Some(summary) = stats.pauses.take() {
+            println!("bots: {summary}");
         }
     }
 }

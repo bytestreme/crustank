@@ -49,7 +49,7 @@ cargo run --release -p crustank-bots -- 5 net
 | `net` | the trained network; a path to another `.onnx` file works too |
 | `hunt` | finds a route with A*, breaks bricks on the way, shoots when the line is clear |
 | `wander` | drives and shoots at random |
-| `load` | the same, but ignores what the server sends; for load tests |
+| `load` | the same, but does not follow the battle; for load tests |
 
 Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `PORT` and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the port, change `SERVER_URL` in `client/main.js` as well and pass the address to the bots: `-- 5 net ws://127.0.0.1:3001/ws`.
 
@@ -126,7 +126,7 @@ To repeat a load test, raise the file limit in both terminals with `ulimit -n 20
 cargo run --release -p crustank-bots -- 1000
 ```
 
-The server prints tick times and traffic every five seconds.
+The server prints tick times and traffic every five seconds, the bots print the pauses between updates.
 
 ## The neural network
 
