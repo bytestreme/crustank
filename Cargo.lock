@@ -499,6 +499,7 @@ version = "0.1.0"
 name = "crustank-gym"
 version = "0.1.0"
 dependencies = [
+ "crustank-bombers",
  "crustank-core",
  "crustank-pilot",
  "crustank-tanks",

@@ -1,9 +1,11 @@
 pub mod danger;
 pub mod hunter;
 pub mod observation;
+pub mod outlook;
 pub mod path;
 pub mod routes;
 pub mod sapper;
+mod scene;
 pub mod sight;
 pub mod wanderer;
 pub mod yard;
@@ -35,6 +37,11 @@ impl Decision {
             fire: action >= TURNS,
         }
     }
+
+    pub fn action(self) -> u8 {
+        let turn = self.direction.map_or(0, |direction| direction as u8 + 1);
+        if self.fire { turn + TURNS } else { turn }
+    }
 }
 
 #[cfg(test)]
@@ -49,6 +56,7 @@ mod tests {
             assert!(!all[..index].contains(one));
         }
         assert_eq!(Decision::from_action(0), Decision::default());
+        assert!((0..ACTIONS).all(|action| Decision::from_action(action).action() == action));
         assert_eq!(Decision::from_action(4).direction, Some(Direction::Right));
         assert!(Decision::from_action(9).fire);
     }

@@ -20,16 +20,51 @@ A second game on the same server, protocol and page, with its own rules:
 
 ```bash
 WORLD=64 cargo run --release -p crustank-server
-cargo run --release -p crustank-bots -- 10 bomb ws://127.0.0.1:3000/bombers/ws
+cargo run --release -p crustank-bots -- 10 bomb-mix ws://127.0.0.1:3000/bombers/ws
 ```
 
 A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near.
 
-The bots plan in time as well as in space. For every cell nearby a bot works out when it will be on fire, chain explosions included, which leaves windows when the cell is safe. A search over these windows finds the earliest moment it can be anywhere without burning, waiting for the flames to go out where that is quicker ([safe interval path planning](https://www.cs.cmu.edu/~maxim/files/sipp_icra11.pdf)). A bomb is placed only if a way out remains, and gladly if an opponent has none.
+Half of the bots are a neural network, the other half are planners.
+
+### The planner
+
+It plans in time as well as in space. For every cell nearby it works out when it will be on fire, chain explosions included, which leaves windows when the cell is safe. A search over these windows finds the earliest moment it can be anywhere without burning, waiting for the flames to go out where that is quicker ([safe interval path planning](https://www.cs.cmu.edu/~maxim/files/sipp_icra11.pdf)). A bomb is placed only if a way out remains, and gladly if an opponent has none.
 
 A bot with a slow connection sees the past. It replays its own unconfirmed commands with the rules of the game, as the browser does, and plans from where it will be when the next command arrives.
 
 `WORLD=112 cargo run --release -p crustank-pilot --example bombers` plays without a network. 40 bots with delays from 0 to 390 ms, five minutes on a map of 56×56 cells: 164 kills, 26 deaths from a bot's own bomb, and a decision takes 39 µs. A bot on its own did not die once in half an hour.
+
+### The network
+
+It learned from the planner and then left it behind. Five minutes through the server, 12 networks and 12 planners in one world, everyone against everyone, delays up to 230 ms: **108 points to 14**.
+
+The network sees 13×13 cells around it as a picture of 12 layers: walls, bricks, bombs, when each cell catches fire and when it is safe again, where it can get alive and how soon, upgrades, opponents. Three small convolutional layers read the picture, 223 thousand parameters in all, and seven and a half times a second it picks one of ten actions: stand or walk in one of four directions, with or without a bomb.
+
+**Why it is not afraid of bombs.** A well-known trap of this game: a beginner mostly kills itself, learns that bombs are bad and stops placing them. Two things prevent it here. The same search the planner uses checks every action, and the ones that leave no way out cannot be chosen while there is another. And the network starts as a copy of the planner, not from nothing.
+
+| | One on one: kills, deaths | 12 on 12: kills, deaths | Kills per death, 12 on 12 |
+| --- | --- | --- | --- |
+| Planner against planner | 90, 104 | 208, 236 | 0.9 |
+| After copying the planner, 6 million decisions | 41, 149 | 170, 213 | 0.8 |
+| After 37 million more against the planner and its own past | 139, 43 | 373, 242 | 1.5 |
+| After another 30 million, standing targets included | 205, 59 | 496, 287 | 1.7 |
+
+All of these are games against the planner without a network, two minutes each, with random delays of up to 400 ms. The last one is in the game.
+
+While nobody is in sight the planner is at the wheel: it collects upgrades and looks for company. On its own the network wandered about and rarely found anyone. It also still needs longer than the planner to finish off someone who does not move.
+
+Everything took about two and a half hours on the laptop's GPU. A shorter version:
+
+```bash
+.venv/bin/python gym/bomber_imitate.py pupil
+.venv/bin/python gym/bomber_train.py mine --start pupil --millions 12
+.venv/bin/python gym/bomber_matches.py mine
+.venv/bin/python gym/bomber_export.py mine --to mine
+cargo run --release -p crustank-bots -- 5 bomb-net bots/nets/mine.onnx ws://127.0.0.1:3000/bombers/ws
+```
+
+The Python setup is the same as for [tanks](#train-your-own).
 
 ## Run it
 
@@ -68,7 +103,8 @@ cargo run --release -p crustank-bots -- 5 net
 | `mix` | half of them networks, half A* |
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
-| `bomb` | plays bombers, needs the address of that game: `-- 10 bomb ws://127.0.0.1:3000/bombers/ws` |
+| `bomb` | plays bombers with the planner, needs the address of that game: `-- 10 bomb ws://127.0.0.1:3000/bombers/ws` |
+| `bomb-net`, `bomb-mix` | the same with the network, or half of them networks, half planners |
 
 The leaderboard tells bots from people, and networks from A*. Bots next to the server would have no ping at all, so `DELAY_STEP=10` gives the first one no delay, the second one 10 ms there and back, the third one 20, and so on; the leaderboard shows it.
 
@@ -239,7 +275,7 @@ The server prints tick times and traffic every five seconds, the bots print the 
 
 On macOS stay at about a thousand bots: its loopback interface has a short queue and drops packets above that ([#19](https://github.com/bytestreme/crustank/issues/19)). On Linux use `bench/load.sh tokio 4000`.
 
-## The neural network
+## The neural network in tanks
 
 All bots connect the same way as a browser and receive exactly what it receives.
 
@@ -339,7 +375,7 @@ The training module needs the Python setup above:
 
 ```bash
 cargo test --workspace
-for test in ppo rivals tournament ages; do .venv/bin/python gym/test_$test.py; done
+for test in ppo rivals tournament ages bombers; do .venv/bin/python gym/test_$test.py; done
 ```
 
 ## Not done yet

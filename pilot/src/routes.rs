@@ -36,6 +36,22 @@ impl Stop {
 
 impl Routes {
     pub fn explore(map: &Map, danger: &Danger, me: &Bomber, tick: u64, margin: u64) -> Self {
+        Self::search(map, danger, me, tick, margin, |_| false)
+    }
+
+    pub fn can_escape(map: &Map, danger: &Danger, me: &Bomber, tick: u64, margin: u64) -> bool {
+        let found = Self::search(map, danger, me, tick, margin, Stop::is_refuge);
+        found.stops.last().is_some_and(Stop::is_refuge)
+    }
+
+    fn search(
+        map: &Map,
+        danger: &Danger,
+        me: &Bomber,
+        tick: u64,
+        margin: u64,
+        is_enough: impl Fn(&Stop) -> bool,
+    ) -> Self {
         let start = Stop {
             cell: me.cell(),
             arrival: tick,
@@ -51,6 +67,10 @@ impl Routes {
             let stop = seen[index].clone();
             if best[&(stop.cell, stop.window.until)] < stop.arrival {
                 continue;
+            }
+            if is_enough(&stop) {
+                stops.push(stop);
+                break;
             }
             for direction in Direction::ALL {
                 let next = reach(stop.cell, direction, 1);
