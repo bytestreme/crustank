@@ -477,6 +477,7 @@ dependencies = [
 name = "crustank-bots"
 version = "0.1.0"
 dependencies = [
+ "crustank-bombers",
  "crustank-core",
  "crustank-pilot",
  "crustank-protocol",
@@ -510,6 +511,7 @@ dependencies = [
 name = "crustank-pilot"
 version = "0.1.0"
 dependencies = [
+ "crustank-bombers",
  "crustank-core",
  "crustank-tanks",
 ]

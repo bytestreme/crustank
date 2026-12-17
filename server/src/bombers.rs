@@ -168,6 +168,7 @@ fn bomb(bomb: &Bomb) -> protocol::Bomb {
         cell_y: bomb.cell.1 as u32,
         range: bomb.range as u32,
         explodes_at: bomb.explodes_at as u32,
+        owner: bomb.owner,
     }
 }
 
