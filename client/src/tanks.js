@@ -42,7 +42,7 @@ export function createTanks(core, { fieldTiles, scale }) {
   }
 
   return {
-    words: { move: "drive", fire: "Fire", lost: "Destroyed" },
+    words: { move: "drive", fire: "Fire", lost: "Destroyed", pilots: ["player", "neural", "A*", "random"] },
     below: bullets,
     above: new Container(),
     setTile: (index, code) => rules.set_tile(index, code),

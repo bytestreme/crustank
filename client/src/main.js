@@ -28,7 +28,6 @@ const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
 const SHOWN_PLACES = 8;
 const GAMES = [createTanks, createBombers];
-const PILOT_NAMES = ["player", "neural", "A*", "random"];
 const NEURAL = 1;
 const HUNTER = 2;
 const REPEATED_INPUTS = 16;
@@ -215,11 +214,11 @@ function receive(bytes) {
     openField(message.welcome);
     return;
   }
-  if (message.kind === "leaderboard") {
-    renderScores(Leaderboard.toObject(message.leaderboard, { defaults: true }));
+  if (game === null) {
     return;
   }
-  if (myId === null) {
+  if (message.kind === "leaderboard") {
+    renderScores(Leaderboard.toObject(message.leaderboard, { defaults: true }));
     return;
   }
   if (message.kind === "walls") {
@@ -530,7 +529,7 @@ function scoreLine({ place, id, score, pilot, pingMs }) {
   };
   const chip = part("span", "chip", "");
   chip.style.background = `#${colorsOf(id).hull.toString(16).padStart(6, "0")}`;
-  const name = part("span", "", `${isMine ? "you, " : ""}${PILOT_NAMES[pilot]} ${id}`);
+  const name = part("span", "", `${isMine ? "you, " : ""}${game.words.pilots[pilot]} ${id}`);
   if (pilot !== 0) {
     name.append(part("small", "", `bot, +${pingMs} ms`));
   } else if (pingMs > 0) {

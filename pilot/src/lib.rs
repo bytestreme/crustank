@@ -1,8 +1,12 @@
+pub mod danger;
 pub mod hunter;
 pub mod observation;
 pub mod path;
+pub mod routes;
+pub mod sapper;
 pub mod sight;
 pub mod wanderer;
+pub mod yard;
 
 use crustank_core::Direction;
 

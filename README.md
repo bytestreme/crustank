@@ -20,9 +20,16 @@ A second game on the same server, protocol and page, with its own rules:
 
 ```bash
 GAME=bombers cargo run --release -p crustank-server
+cargo run --release -p crustank-bots -- 10 bomb
 ```
 
-A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near. There are no bots that really play it yet.
+A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near.
+
+The bots plan in time as well as in space. For every cell nearby a bot works out when it will be on fire, chain explosions included, which leaves windows when the cell is safe. A search over these windows finds the earliest moment it can be anywhere without burning, waiting for the flames to go out where that is quicker ([safe interval path planning](https://www.cs.cmu.edu/~maxim/files/sipp_icra11.pdf)). A bomb is placed only if a way out remains, and gladly if an opponent has none.
+
+A bot with a slow connection sees the past. It replays its own unconfirmed commands with the rules of the game, as the browser does, and plans from where it will be when the next command arrives.
+
+`WORLD=112 cargo run --release -p crustank-pilot --example bombers` plays without a network. 40 bots with delays from 0 to 390 ms, five minutes on a map of 56×56 cells: 164 kills, 26 deaths from a bot's own bomb, and a decision takes 39 µs. A bot on its own did not die once in half an hour.
 
 ## Run it
 
@@ -61,10 +68,11 @@ cargo run --release -p crustank-bots -- 5 net
 | `mix` | half of them networks, half A* |
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
+| `bomb` | plays bombers |
 
 The leaderboard tells bots from people, and networks from A*. Bots next to the server would have no ping at all, so `DELAY_STEP=10` gives the first one no delay, the second one 10 ms there and back, the third one 20, and so on; the leaderboard shows it.
 
-Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; only the `load` bots play bombers so far), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; its bots are in the `bomb` mode), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## Run it on a server
 

@@ -1,6 +1,8 @@
 mod delay;
+mod digger;
 mod feed;
 mod link;
+mod mind;
 mod net;
 mod times;
 
@@ -15,14 +17,15 @@ use std::{
 };
 
 use crustank_core::TICK_RATE;
-use crustank_pilot::{Decision, hunter::Hunter, sight::Sight, wanderer::Wanderer};
-use crustank_protocol::{Input, ServerMessage, server_message::Kind};
+use crustank_pilot::{hunter::Hunter, wanderer::Wanderer};
+use crustank_protocol::{ServerMessage, server_message::Kind};
 use tokio::time::{interval, sleep};
 
 use crate::{
     delay::Delayed,
-    feed::{Feed, wire_direction},
+    digger::Digger,
     link::Network,
+    mind::{Gunner, Mind, Pilot},
     net::{Net, NetPilot},
     times::Times,
 };
@@ -39,43 +42,22 @@ enum Mode {
     Hunt,
     Net,
     Mix,
+    Bomb,
 }
 
-enum Pilot {
-    Wanderer(Wanderer),
-    Hunter(Box<Hunter>),
-    Net(Box<NetPilot>),
-}
-
-impl Pilot {
-    fn new(mode: Mode, index: u64, net: Option<&Net>) -> Self {
-        let seed = index + 1;
-        let second_of_pair = index.div_ceil(2) % 2 == 1;
-        match (mode, net) {
-            (Mode::Net, Some(net)) => Self::Net(Box::new(NetPilot::new(net.clone(), seed))),
-            (Mode::Mix, Some(net)) if !second_of_pair => {
-                Self::Net(Box::new(NetPilot::new(net.clone(), seed)))
-            }
-            (Mode::Hunt | Mode::Mix, _) => Self::Hunter(Box::new(Hunter::new(seed))),
-            _ => Self::Wanderer(Wanderer::new(seed)),
+fn mind(mode: Mode, index: u64, net: Option<&Net>) -> Box<dyn Mind> {
+    let seed = index + 1;
+    let second_of_pair = index.div_ceil(2) % 2 == 1;
+    let pilot = match (mode, net) {
+        (Mode::Bomb, _) => return Box::new(Digger::new(seed)),
+        (Mode::Net, Some(net)) => Pilot::Net(Box::new(NetPilot::new(net.clone(), seed))),
+        (Mode::Mix, Some(net)) if !second_of_pair => {
+            Pilot::Net(Box::new(NetPilot::new(net.clone(), seed)))
         }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Wanderer(_) => "random",
-            Self::Hunter(_) => "hunter",
-            Self::Net(_) => "neural",
-        }
-    }
-
-    fn decide(&mut self, sight: &Sight) -> Decision {
-        match self {
-            Self::Wanderer(wanderer) => wanderer.decide(),
-            Self::Hunter(hunter) => hunter.decide(sight),
-            Self::Net(pilot) => pilot.decide(sight),
-        }
-    }
+        (Mode::Hunt | Mode::Mix, _) => Pilot::Hunter(Box::new(Hunter::new(seed))),
+        _ => Pilot::Wanderer(Wanderer::new(seed)),
+    };
+    Box::new(Gunner::new(pilot))
 }
 
 #[derive(Default)]
@@ -104,6 +86,7 @@ async fn main() {
             "hunt" => mode = Mode::Hunt,
             "net" => mode = Mode::Net,
             "mix" => mode = Mode::Mix,
+            "bomb" => mode = Mode::Bomb,
             path if path.ends_with(".onnx") => {
                 if mode != Mode::Mix {
                     mode = Mode::Net;
@@ -130,12 +113,12 @@ async fn main() {
     let network = Arc::new(Network::new(url).await.expect("server is reachable"));
     tokio::spawn(report(mode, Arc::clone(&stats)));
     for index in 0..count {
-        let pilot = Pilot::new(mode, index, net.as_ref());
+        let mind = mind(mode, index, net.as_ref());
         let delay = Duration::from_millis(index * delay_step);
         let watching = mode != Mode::Load;
         let network = Arc::clone(&network);
         tokio::spawn(bot(
-            pilot,
+            mind,
             delay,
             watching,
             network,
@@ -149,14 +132,14 @@ async fn main() {
 }
 
 async fn bot(
-    mut pilot: Pilot,
+    mut mind: Box<dyn Mind>,
     delay: Duration,
     watching: bool,
     network: Arc<Network>,
     number: usize,
     stats: Arc<Stats>,
 ) {
-    let introduction = format!("bot={}&delay={}", pilot.name(), delay.as_millis());
+    let introduction = format!("bot={}&delay={}", mind.name(), delay.as_millis());
     let mut link = match network.connect(number, &introduction).await {
         Ok(link) => link,
         Err(error) => {
@@ -170,7 +153,6 @@ async fn bot(
 
     let mut arriving = Delayed::new(delay / 2);
     let mut leaving = Delayed::new(delay / 2);
-    let mut feed = Feed::new();
     let mut sequence = 0;
     let mut updated: Option<(u32, Instant)> = None;
     let mut unanswered: VecDeque<(u32, Instant)> = VecDeque::new();
@@ -205,26 +187,19 @@ async fn bot(
                     }
                 }
                 if watching {
-                    let before = feed.score;
-                    let alive = feed.sight.own().is_some();
-                    feed.apply(message);
-                    let gained = feed.score.saturating_sub(before);
+                    let before = mind.score();
+                    let alive = mind.is_alive();
+                    mind.hear(message);
+                    let gained = mind.score().saturating_sub(before);
                     stats.kills.fetch_add(u64::from(gained), Ordering::Relaxed);
-                    if alive && feed.sight.own().is_none() {
+                    if alive && !mind.is_alive() {
                         stats.deaths.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             }
             _ = ticker.tick() => {
-                let decision = pilot.decide(&feed.sight);
-                feed.sent(decision.fire);
                 sequence += 1;
-                let input = Input {
-                    direction: decision.direction.map(|direction| wire_direction(direction) as i32),
-                    fire: decision.fire,
-                    sequence,
-                    seen_tick: if decision.fire { feed.sight.tick } else { 0 },
-                };
+                let input = mind.act(sequence);
                 unanswered.push_back((sequence, Instant::now()));
                 leaving.push(input);
             }

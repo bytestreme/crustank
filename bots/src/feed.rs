@@ -51,7 +51,7 @@ impl Feed {
                     self.sight.forget(id);
                 }
                 for chunk in delta.chunks {
-                    self.unpack(&chunk);
+                    unpack(&mut self.sight.map, self.chunk_tiles, &chunk);
                 }
                 for bullet in self.bullets.values_mut() {
                     *bullet = bullet.ahead(BULLET_SPEED * passed);
@@ -93,7 +93,7 @@ impl Feed {
             }
             Some(Kind::Walls(walls)) => {
                 for chunk in walls.chunks {
-                    self.unpack(&chunk);
+                    unpack(&mut self.sight.map, self.chunk_tiles, &chunk);
                 }
             }
             Some(Kind::Leaderboard(board)) => {
@@ -110,25 +110,25 @@ impl Feed {
         }
         self.sight.reload = self.ready_at.saturating_sub(self.sight.tick);
     }
+}
 
-    fn unpack(&mut self, chunk: &Chunk) {
-        let size = self.sight.map.size;
-        let per_side = (size + self.chunk_tiles - 1) / self.chunk_tiles;
-        let first_column = chunk.index as i32 % per_side * self.chunk_tiles;
-        let first_row = chunk.index as i32 / per_side * self.chunk_tiles;
+pub fn unpack(map: &mut Map, chunk_tiles: i32, chunk: &Chunk) {
+    let size = map.size;
+    let per_side = (size + chunk_tiles - 1) / chunk_tiles;
+    let first_column = chunk.index as i32 % per_side * chunk_tiles;
+    let first_row = chunk.index as i32 / per_side * chunk_tiles;
 
-        for cell in 0..self.chunk_tiles * self.chunk_tiles {
-            let column = first_column + cell % self.chunk_tiles;
-            let row = first_row + cell / self.chunk_tiles;
-            if column < size && row < size {
-                let byte = chunk.tiles.get((cell / 4) as usize).copied().unwrap_or(0);
-                let tile = match byte >> (cell % 4 * 2) & 3 {
-                    1 => Tile::Brick,
-                    2 => Tile::Concrete,
-                    _ => Tile::Empty,
-                };
-                self.sight.map.tiles[(row * size + column) as usize] = tile;
-            }
+    for cell in 0..chunk_tiles * chunk_tiles {
+        let column = first_column + cell % chunk_tiles;
+        let row = first_row + cell / chunk_tiles;
+        if column < size && row < size {
+            let byte = chunk.tiles.get((cell / 4) as usize).copied().unwrap_or(0);
+            let tile = match byte >> (cell % 4 * 2) & 3 {
+                1 => Tile::Brick,
+                2 => Tile::Concrete,
+                _ => Tile::Empty,
+            };
+            map.tiles[(row * size + column) as usize] = tile;
         }
     }
 }

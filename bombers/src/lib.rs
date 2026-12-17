@@ -92,7 +92,7 @@ pub struct State {
 }
 
 impl Kit {
-    fn upgrade(&mut self, upgrade: Upgrade) {
+    pub fn upgrade(&mut self, upgrade: Upgrade) {
         match upgrade {
             Upgrade::Bomb => self.bombs = (self.bombs + 1).min(BEST_KIT.bombs),
             Upgrade::Range => self.range = (self.range + 1).min(BEST_KIT.range),
@@ -135,7 +135,7 @@ impl Bomber {
         }
 
         let far = (near.0 + shift.1.abs(), near.1 + shift.0.abs());
-        let choices = if aside * 2 > CELL {
+        let choices = if aside * 2 >= CELL {
             [(far, 1), (near, -1)]
         } else {
             [(near, -1), (far, 1)]
@@ -150,12 +150,11 @@ impl Bomber {
 }
 
 impl Blast {
-    fn of(id: u32, bomb: &Bomb, map: &Map, ends_at: u64) -> Self {
+    pub fn of(id: u32, bomb: &Bomb, tile: impl Fn(Cell) -> Option<Tile>, ends_at: u64) -> Self {
         let mut arms = [0; 4];
         for (arm, direction) in arms.iter_mut().zip(Direction::ALL) {
             while *arm < bomb.range {
-                let (x, y) = reach(bomb.cell, direction, *arm + 1);
-                match map.cell(x, y) {
+                match tile(reach(bomb.cell, direction, *arm + 1)) {
                     Some(Tile::Empty) => *arm += 1,
                     Some(Tile::Brick) => {
                         *arm += 1;
@@ -391,7 +390,9 @@ fn explode_bombs(state: &mut State) {
         .collect();
     let mut burning = BTreeSet::new();
     while let Some(bomb) = lit.pop_front() {
-        let blast = Blast::of(state.fresh_id(), &bomb, &state.map, tick + BLAST_TICKS);
+        let id = state.fresh_id();
+        let tile = |cell: Cell| state.map.cell(cell.0, cell.1);
+        let blast = Blast::of(id, &bomb, tile, tick + BLAST_TICKS);
         lit.extend(state.bombs.extract_if(.., |other| blast.covers(other.cell)));
         burning.extend(blast.cells());
         state.blasts.push(blast);
@@ -439,7 +440,7 @@ fn burn_bombers(state: &mut State) {
     }
 }
 
-fn reach(from: Cell, direction: Direction, distance: i32) -> Cell {
+pub fn reach(from: Cell, direction: Direction, distance: i32) -> Cell {
     let (x, y) = direction.shift();
     (from.0 + x * distance, from.1 + y * distance)
 }
@@ -570,6 +571,21 @@ mod tests {
             walk(&mut state, ME, Direction::Down, 8);
 
             assert_eq!(me(&state).x, end);
+        }
+    }
+
+    #[test]
+    fn turning_never_leaves_the_cell_the_bomber_is_in() {
+        for start in 1..CELL {
+            let mut state = with_me(&["...", "...", "..."], (0, 0));
+            state.bombers[0].x = start;
+            let column = me(&state).cell().0;
+
+            for _ in 0..20 {
+                walk(&mut state, ME, Direction::Down, 1);
+                assert_eq!(me(&state).cell().0, column, "from {start}");
+            }
+            assert_eq!(me(&state).x, column * CELL);
         }
     }
 
@@ -828,7 +844,7 @@ mod tests {
                 range: FIRST_KIT.range,
                 explodes_at: 0,
             },
-            &state.map,
+            |cell| state.map.cell(cell.0, cell.1),
             0,
         );
         let mut seen = BTreeSet::from([bomb]);

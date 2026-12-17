@@ -40,6 +40,7 @@ message Bomb {
   uint32 cell_y = 3;
   uint32 range = 4;
   uint32 explodes_at = 5;
+  uint32 owner = 6;
 }
 
 message Blast {

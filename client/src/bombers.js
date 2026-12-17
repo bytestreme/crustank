@@ -78,7 +78,7 @@ export function createBombers(core, { fieldTiles, scale }) {
   }
 
   return {
-    words: { move: "walk", fire: "Bomb", lost: "Blown up" },
+    words: { move: "walk", fire: "Bomb", lost: "Blown up", pilots: ["player", "neural", "planner", "random"] },
     below,
     above,
     setTile: (index, code) => rules.set_tile(index, code),

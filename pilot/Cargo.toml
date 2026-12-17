@@ -4,5 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+crustank-bombers = { path = "../bombers" }
 crustank-core = { path = "../core" }
 crustank-tanks = { path = "../tanks" }
