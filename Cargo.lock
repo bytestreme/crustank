@@ -569,6 +569,7 @@ dependencies = [
 name = "crustank-wasm"
 version = "0.1.0"
 dependencies = [
+ "crustank-bombers",
  "crustank-core",
  "crustank-tanks",
  "wasm-bindgen",

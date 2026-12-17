@@ -3,8 +3,13 @@ import protobuf from "protobufjs";
 
 import loadCore, * as core from "../pkg/crustank_wasm.js";
 import schemaText from "../../proto/crustank.proto?raw";
+import { createBombers } from "./bombers.js";
+import { createViews, merge } from "./entities.js";
 import { hud } from "./hud.js";
+import { connect } from "./link.js";
+import { createTanks } from "./tanks.js";
 import { touch } from "./touch.js";
+import { createWalls } from "./walls.js";
 import "./style.css";
 
 const PROTOCOL_VERSION = 10;
@@ -22,21 +27,17 @@ const LARGEST_CANVAS = 3072;
 const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
 const SHOWN_PLACES = 8;
+const GAMES = [createTanks, createBombers];
 const PILOT_NAMES = ["player", "neural", "A*", "random"];
 const NEURAL = 1;
 const HUNTER = 2;
 const REPEATED_INPUTS = 16;
-const WEBTRANSPORT_PATIENCE_MS = 3000;
 
 let SCALE = 3;
 let TILE = 0;
-let FIELD_TILES = 0;
-let TANK_SIZE = 0;
-let BULLET_SIZE = 0;
-let BULLET_SPEED = 0;
+let BODY_SIZE = 0;
 let FIELD_SIZE = 0;
 let VIEW_SIZE = 0;
-let CHUNK_TILES = 0;
 let TICK_MS = 0;
 
 const KEYS = {
@@ -47,16 +48,6 @@ const KEYS = {
 };
 
 const FIRE_KEY = "Space";
-
-const ANGLES = [0, Math.PI, -Math.PI / 2, Math.PI / 2];
-const STEPS = [
-  { x: 0, y: -1 },
-  { x: 0, y: 1 },
-  { x: -1, y: 0 },
-  { x: 1, y: 0 },
-];
-const TILE_BRICK = 1;
-const TILE_CONCRETE = 2;
 
 const MY_COLORS = { tracks: 0x8a6a1f, hull: 0xf2c14e };
 const OTHER_COLORS = [
@@ -78,11 +69,12 @@ const scoresEl = document.getElementById("scores");
 
 const app = new Application();
 const world = new Container();
-const wallsLayer = new Container();
-const wallChunks = new Map();
-const bulletsLayer = new Graphics();
-const tanksLayer = new Container();
-const tankViews = new Map();
+const bodiesLayer = new Container();
+const drawBodies = createViews(
+  bodiesLayer,
+  (body) => game.createBody(colorsOf(body.id)),
+  place,
+);
 
 const held = [];
 const pending = [];
@@ -94,11 +86,10 @@ let game = null;
 let predicted = null;
 let own = null;
 let clockOffset = null;
-let shownBullets = [];
 let latest = null;
 let link = null;
 let myId = null;
-let shownTiles = null;
+let walls = null;
 let shownScores = "";
 let receivedBytes = 0;
 let ServerMessage = null;
@@ -144,14 +135,11 @@ async function start() {
   showModes();
   await loadCore();
   TILE = core.tile();
-  TANK_SIZE = core.tank_size();
-  BULLET_SIZE = core.bullet_size();
-  BULLET_SPEED = core.bullet_speed();
+  BODY_SIZE = core.body_size();
   TICK_MS = 1000 / core.tick_rate();
 
   await app.init({ background: 0x1d2226 });
   fieldEl.append(app.canvas);
-  world.addChild(wallsLayer, bulletsLayer, tanksLayer);
   app.stage.addChild(world);
 
   const schema = protobuf.parse(schemaText).root;
@@ -161,145 +149,23 @@ async function start() {
   Snapshot = schema.lookupType("crustank.Snapshot");
   Status = schema.lookupType("crustank.Status");
   Leaderboard = schema.lookupType("crustank.Leaderboard");
-  await connect();
+  link = await connect({
+    server: SERVER,
+    secure: SECURE,
+    watch: WATCH,
+    onlyWebSocket: ONLY_WEBSOCKET,
+    onOpen: (name) => hud.link("open", name),
+    onClose: showDisconnected,
+    onMessage: (bytes) => delayed(() => receive(bytes)),
+  });
   setInterval(tick, TICK_MS);
   setInterval(ping, hud.PING_EVERY_MS);
   app.ticker.add(frame);
 }
 
-async function connect() {
-  link = (await openWebTransport()) ?? openWebSocket();
-}
-
-function showConnected(name) {
-  hud.link("open", name);
-}
-
 function showDisconnected() {
   hud.link("disconnected");
   hud.lost("Connection lost", "reload the page to come back");
-}
-
-function openWebSocket() {
-  const socket = new WebSocket(`${SECURE ? "wss" : "ws"}://${SERVER}/${WATCH ? "watch" : "ws"}`);
-  socket.binaryType = "arraybuffer";
-  socket.addEventListener("open", () => showConnected("WebSocket"));
-  socket.addEventListener("close", showDisconnected);
-  socket.addEventListener("message", (event) => {
-    const bytes = new Uint8Array(event.data);
-    delayed(() => receive(bytes));
-  });
-  return {
-    loses: false,
-    isOpen: () => socket.readyState === WebSocket.OPEN,
-    send: (bytes) => socket.send(bytes),
-    close: () => socket.close(),
-  };
-}
-
-async function openWebTransport() {
-  if (ONLY_WEBSOCKET || !("WebTransport" in window)) {
-    return null;
-  }
-  const trust = await howToTrust();
-  if (trust === null) {
-    return null;
-  }
-  const transport = new WebTransport(`https://${SERVER}/wt${WATCH ? "/watch" : ""}`, trust);
-  let open = false;
-  transport.closed
-    .catch(() => {})
-    .finally(() => {
-      if (open) {
-        open = false;
-        showDisconnected();
-      }
-    });
-  const tooLate = new Promise((_, reject) => {
-    setTimeout(() => reject(new Error("no answer over UDP")), WEBTRANSPORT_PATIENCE_MS);
-  });
-  try {
-    await Promise.race([transport.ready, tooLate]);
-  } catch {
-    transport.close();
-    return null;
-  }
-  open = true;
-  showConnected("WebTransport");
-
-  const datagrams = transport.datagrams;
-  const writer = (datagrams.createWritable?.() ?? datagrams.writable).getWriter();
-  readDatagrams(datagrams.readable).catch(() => {});
-  readStreams(transport.incomingUnidirectionalStreams).catch(() => {});
-  return {
-    loses: true,
-    isOpen: () => open,
-    send: (bytes) => writer.write(bytes).catch(() => {}),
-    close: () => transport.close(),
-  };
-}
-
-async function howToTrust() {
-  try {
-    const answer = await fetch(`${location.protocol}//${SERVER}/certificate`);
-    if (!answer.ok) {
-      return null;
-    }
-    const pairs = (await answer.text()).match(/../g);
-    if (pairs === null) {
-      return {};
-    }
-    const value = Uint8Array.from(pairs, (pair) => Number.parseInt(pair, 16));
-    return { serverCertificateHashes: [{ algorithm: "sha-256", value }] };
-  } catch {
-    return null;
-  }
-}
-
-async function readDatagrams(readable) {
-  const reader = readable.getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) {
-      return;
-    }
-    delayed(() => receive(value));
-  }
-}
-
-async function readStreams(streams) {
-  const reader = streams.getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) {
-      return;
-    }
-    readMessages(value).catch(() => {});
-  }
-}
-
-async function readMessages(stream) {
-  const reader = stream.getReader();
-  let left = new Uint8Array(0);
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) {
-      return;
-    }
-    const bytes = new Uint8Array(left.length + value.length);
-    bytes.set(left);
-    bytes.set(value, left.length);
-    left = bytes;
-    while (left.length >= 4) {
-      const end = 4 + new DataView(left.buffer, left.byteOffset).getUint32(0);
-      if (left.length < end) {
-        break;
-      }
-      const message = left.subarray(4, end);
-      left = left.subarray(end);
-      delayed(() => receive(message));
-    }
-  }
 }
 
 function delayed(action) {
@@ -314,6 +180,17 @@ function fittingScale(view) {
   const room = fieldEl.clientWidth * (window.devicePixelRatio || 1);
   const scale = Math.min(room, LARGEST_CANVAS) / view;
   return Math.max(1, Math.floor(scale * TILE)) / TILE;
+}
+
+function openField({ game: kind, fieldTiles, viewTiles, chunkTiles }) {
+  SCALE = fittingScale(viewTiles * TILE);
+  FIELD_SIZE = fieldTiles * TILE * SCALE;
+  VIEW_SIZE = viewTiles * TILE * SCALE;
+  app.renderer.resize(VIEW_SIZE, VIEW_SIZE);
+  game = GAMES[kind](core, { fieldTiles, scale: SCALE });
+  walls = createWalls({ fieldTiles, chunkTiles, size: TILE * SCALE, setTile: game.setTile });
+  world.addChild(createGrid(), walls.layer, game.below, bodiesLayer, game.above);
+  hud.words(game.words);
 }
 
 function receive(bytes) {
@@ -335,15 +212,7 @@ function receive(bytes) {
       return;
     }
     myId = message.welcome.id;
-    FIELD_TILES = message.welcome.fieldTiles;
-    SCALE = fittingScale(message.welcome.viewTiles * TILE);
-    FIELD_SIZE = FIELD_TILES * TILE * SCALE;
-    VIEW_SIZE = message.welcome.viewTiles * TILE * SCALE;
-    CHUNK_TILES = message.welcome.chunkTiles;
-    app.renderer.resize(VIEW_SIZE, VIEW_SIZE);
-    shownTiles = new Uint8Array(FIELD_TILES * FIELD_TILES);
-    game = new core.Game(FIELD_TILES);
-    world.addChildAt(createGrid(), 0);
+    openField(message.welcome);
     return;
   }
   if (message.kind === "leaderboard") {
@@ -354,7 +223,7 @@ function receive(bytes) {
     return;
   }
   if (message.kind === "walls") {
-    message.walls.chunks.forEach(unpackChunk);
+    message.walls.chunks.forEach(walls.unpack);
     return;
   }
   if (message.kind === "snapshot") {
@@ -362,7 +231,7 @@ function receive(bytes) {
     if (latest !== null && snapshot.tick <= latest.tick) {
       return;
     }
-    latest = { tick: snapshot.tick, tanks: snapshot.bodies, bullets: snapshot.bullets };
+    latest = { tick: snapshot.tick, bodies: snapshot.bodies, things: game.whole(snapshot) };
     settle(snapshot.ack, snapshot.choked);
     return;
   }
@@ -377,7 +246,7 @@ function settle(ack, choked) {
   }
   hud.update(latest.tick, choked, receivedBytes);
   if (!WATCH) {
-    hud.life(latest.tanks.some((tank) => tank.id === myId));
+    hud.life(latest.bodies.some((body) => body.id === myId));
   }
   remember(latest);
   reconcile();
@@ -389,8 +258,8 @@ function remember(state) {
 
   snapshots.push({
     tick: state.tick,
-    tanks: new Map(state.tanks.map((tank) => [tank.id, tank])),
-    bullets: new Map(state.bullets.map((bullet) => [bullet.id, bullet])),
+    bodies: new Map(state.bodies.map((body) => [body.id, body])),
+    things: state.things,
   });
   if (snapshots.length > SNAPSHOT_LIMIT) {
     snapshots.shift();
@@ -398,31 +267,15 @@ function remember(state) {
 }
 
 function reconcile() {
-  const mine = latest.tanks.find((tank) => tank.id === myId);
+  const mine = latest.bodies.find((body) => body.id === myId);
   if (!PREDICT || mine === undefined) {
     predicted = null;
     retarget();
     return;
   }
 
-  game.clear_tanks();
-  for (const tank of latest.tanks) {
-    game.put_tank(tank.id, tank.x, tank.y, tank.direction);
-  }
-  for (const command of pending) {
-    game.step(myId, command.direction ?? -1);
-  }
-  predicted = readPredicted();
+  predicted = game.predict(mine, latest.bodies, latest.things, pending);
   retarget();
-}
-
-function readPredicted() {
-  return {
-    id: myId,
-    x: game.tank_x(myId),
-    y: game.tank_y(myId),
-    direction: game.tank_direction(myId),
-  };
 }
 
 function retarget() {
@@ -450,7 +303,7 @@ function shownOwn(now) {
 }
 
 function isJump(from, to) {
-  return Math.abs(from.x - to.x) + Math.abs(from.y - to.y) > TANK_SIZE;
+  return Math.abs(from.x - to.x) + Math.abs(from.y - to.y) > BODY_SIZE;
 }
 
 function frame() {
@@ -460,25 +313,25 @@ function frame() {
   }
   const now = performance.now();
   const moment = timeline(now);
-  const tanks = latest.tanks.map((tank) => {
-    if (tank.id === myId && own !== null) {
+  const bodies = latest.bodies.map((body) => {
+    if (body.id === myId && own !== null) {
       return { ...predicted, ...shownOwn(now) };
     }
-    return SMOOTH ? interpolatedTank(tank, moment) : tank;
+    return SMOOTH ? between(body, moment) : body;
   });
-  shownBullets = SMOOTH ? interpolatedBullets(moment) : latest.bullets;
-  render({ tanks, bullets: shownBullets });
-  follow(tanks.find((tank) => tank.id === myId));
+  drawBodies(bodies);
+  game.draw(latest.things, SMOOTH ? moment : null, (now - clockOffset) / TICK_MS);
+  follow(bodies.find((body) => body.id === myId));
 }
 
-function follow(tank) {
-  if (tank === undefined) {
+function follow(body) {
+  if (body === undefined) {
     return;
   }
   const farthest = Math.max(0, FIELD_SIZE - VIEW_SIZE);
-  const half = (TANK_SIZE * SCALE) / 2;
-  const left = tank.x * SCALE + half - VIEW_SIZE / 2;
-  const top = tank.y * SCALE + half - VIEW_SIZE / 2;
+  const half = (BODY_SIZE * SCALE) / 2;
+  const left = body.x * SCALE + half - VIEW_SIZE / 2;
+  const top = body.y * SCALE + half - VIEW_SIZE / 2;
   world.position.set(
     -Math.round(Math.min(farthest, Math.max(0, left))),
     -Math.round(Math.min(farthest, Math.max(0, top))),
@@ -502,38 +355,18 @@ function timeline(now) {
   return { before, after, progress };
 }
 
-function interpolatedTank(tank, moment) {
-  const from = moment.before?.tanks.get(tank.id);
-  const to = moment.after?.tanks.get(tank.id);
+function between(body, moment) {
+  const from = moment.before?.bodies.get(body.id);
+  const to = moment.after?.bodies.get(body.id);
   if (from === undefined || to === undefined || isJump(from, to)) {
-    return to ?? from ?? tank;
+    return to ?? from ?? body;
   }
   return {
-    id: tank.id,
+    id: body.id,
     x: from.x + (to.x - from.x) * moment.progress,
     y: from.y + (to.y - from.y) * moment.progress,
     direction: moment.progress < 0.5 ? from.direction : to.direction,
   };
-}
-
-function interpolatedBullets(moment) {
-  if (moment.before === null) {
-    return [];
-  }
-  const bullets = [];
-  for (const from of moment.before.bullets.values()) {
-    const to = moment.after?.bullets.get(from.id);
-    if (to === undefined) {
-      bullets.push(from);
-    } else {
-      bullets.push({
-        id: from.id,
-        x: from.x + (to.x - from.x) * moment.progress,
-        y: from.y + (to.y - from.y) * moment.progress,
-      });
-    }
-  }
-  return bullets;
 }
 
 window.addEventListener("keydown", (event) => {
@@ -594,8 +427,7 @@ function tick() {
   }
   pending.push(input);
   if (predicted !== null) {
-    game.step(myId, direction ?? -1);
-    predicted = readPredicted();
+    predicted = game.advance(direction);
     retarget();
   }
 
@@ -634,30 +466,10 @@ function seenTick() {
   return Math.max(0, Math.floor(renderTick));
 }
 
-function render(state) {
-  const half = (TANK_SIZE * SCALE) / 2;
-  const alive = new Set();
-
-  for (const tank of state.tanks) {
-    let view = tankViews.get(tank.id);
-    if (view === undefined) {
-      view = createTankView(colorsOf(tank.id));
-      tankViews.set(tank.id, view);
-      tanksLayer.addChild(view);
-    }
-    view.position.set(tank.x * SCALE + half, tank.y * SCALE + half);
-    view.rotation = ANGLES[tank.direction];
-    alive.add(tank.id);
-  }
-
-  for (const [id, view] of tankViews) {
-    if (!alive.has(id)) {
-      view.destroy();
-      tankViews.delete(id);
-    }
-  }
-
-  renderBullets(state.bullets);
+function place(view, body) {
+  const half = (BODY_SIZE * SCALE) / 2;
+  view.position.set(body.x * SCALE + half, body.y * SCALE + half);
+  game.pose(view, body);
 }
 
 function colorsOf(id) {
@@ -666,57 +478,14 @@ function colorsOf(id) {
 
 function applyDelta(delta) {
   if (latest === null) {
-    latest = { tick: delta.tick, tanks: [], bullets: [] };
+    latest = { tick: delta.tick, bodies: [], things: game.nothing() };
   }
-  const ticks = delta.tick - latest.tick;
-  const flying = latest.bullets.map((bullet) => flown(bullet, ticks));
   latest = {
     tick: delta.tick,
-    tanks: merge(latest.tanks, delta.bodies, delta.goneBodies),
-    bullets: merge(flying, delta.bullets, delta.goneThings),
+    bodies: merge(latest.bodies, delta.bodies, delta.goneBodies),
+    things: game.changed(latest.things, delta, delta.tick - latest.tick),
   };
-  for (const chunk of delta.chunks) {
-    unpackChunk(chunk);
-  }
-}
-
-function flown(bullet, ticks) {
-  const step = STEPS[bullet.direction];
-  return {
-    ...bullet,
-    x: bullet.x + step.x * BULLET_SPEED * ticks,
-    y: bullet.y + step.y * BULLET_SPEED * ticks,
-  };
-}
-
-function unpackChunk(chunk) {
-  const perSide = Math.ceil(FIELD_TILES / CHUNK_TILES);
-  const firstColumn = (chunk.index % perSide) * CHUNK_TILES;
-  const firstRow = Math.floor(chunk.index / perSide) * CHUNK_TILES;
-
-  for (let cell = 0; cell < CHUNK_TILES * CHUNK_TILES; cell += 1) {
-    const column = firstColumn + (cell % CHUNK_TILES);
-    const row = firstRow + Math.floor(cell / CHUNK_TILES);
-    if (column < FIELD_TILES && row < FIELD_TILES) {
-      const index = row * FIELD_TILES + column;
-      shownTiles[index] = (chunk.tiles[cell >> 2] >> ((cell & 3) * 2)) & 3;
-      game.set_tile(index, shownTiles[index]);
-    }
-  }
-  drawChunk(chunk.index);
-}
-
-function merge(items, changed, goneIds) {
-  const result = items.filter((item) => !goneIds.includes(item.id));
-  for (const item of changed) {
-    const index = result.findIndex((other) => other.id === item.id);
-    if (index === -1) {
-      result.push(item);
-    } else {
-      result[index] = item;
-    }
-  }
-  return result;
+  delta.chunks.forEach(walls.unpack);
 }
 
 function renderScores(board) {
@@ -771,65 +540,8 @@ function scoreLine({ place, id, score, pilot, pingMs }) {
   return line;
 }
 
-function renderBullets(bullets) {
-  const size = BULLET_SIZE * SCALE;
-  bulletsLayer.clear();
-  for (const bullet of bullets) {
-    bulletsLayer.rect(bullet.x * SCALE, bullet.y * SCALE, size, size).fill(0xfff2b3);
-  }
-}
-
-function drawChunk(chunk) {
-  const perSide = Math.ceil(FIELD_TILES / CHUNK_TILES);
-  const firstColumn = (chunk % perSide) * CHUNK_TILES;
-  const firstRow = Math.floor(chunk / perSide) * CHUNK_TILES;
-  const lastColumn = Math.min(firstColumn + CHUNK_TILES, FIELD_TILES);
-  const lastRow = Math.min(firstRow + CHUNK_TILES, FIELD_TILES);
-  const size = TILE * SCALE;
-
-  let graphics = wallChunks.get(chunk);
-  if (graphics === undefined) {
-    graphics = new Graphics();
-    wallChunks.set(chunk, graphics);
-    wallsLayer.addChild(graphics);
-  }
-  graphics.clear();
-
-  for (let row = firstRow; row < lastRow; row += 1) {
-    for (let column = firstColumn; column < lastColumn; column += 1) {
-      const tile = shownTiles[row * FIELD_TILES + column];
-      if (tile === TILE_BRICK) {
-        drawBrick(graphics, column * size, row * size, size);
-      } else if (tile === TILE_CONCRETE) {
-        drawConcrete(graphics, column * size, row * size, size);
-      }
-    }
-  }
-}
-
-function drawBrick(graphics, x, y, size) {
-  const gap = size / 12;
-  const brickHeight = (size - gap * 3) / 2;
-  const brickWidth = (size - gap * 3) / 2;
-
-  graphics.rect(x, y, size, size).fill(0x4a2416);
-  graphics
-    .rect(x + gap, y + gap, brickWidth, brickHeight)
-    .rect(x + gap * 2 + brickWidth, y + gap, brickWidth, brickHeight)
-    .rect(x, y + gap * 2 + brickHeight, brickWidth / 2 + gap, brickHeight)
-    .rect(x + brickWidth / 2 + gap * 2, y + gap * 2 + brickHeight, brickWidth, brickHeight)
-    .rect(x + brickWidth * 1.5 + gap * 3, y + gap * 2 + brickHeight, brickWidth / 2, brickHeight)
-    .fill(0xb5582e);
-}
-
-function drawConcrete(graphics, x, y, size) {
-  const inset = size / 6;
-  graphics.rect(x, y, size, size).fill(0x6f7a85);
-  graphics.rect(x + inset, y + inset, size - inset * 2, size - inset * 2).fill(0xaab4be);
-}
-
 function createGrid() {
-  const step = TANK_SIZE * SCALE;
+  const step = BODY_SIZE * SCALE;
   const grid = new Graphics();
   for (let line = step; line < FIELD_SIZE; line += step) {
     grid.moveTo(line, 0).lineTo(line, FIELD_SIZE);
@@ -837,17 +549,4 @@ function createGrid() {
   }
   grid.stroke({ width: 1, color: 0x2a3137 });
   return grid;
-}
-
-function createTankView(colors) {
-  const size = TANK_SIZE * SCALE;
-  const half = size / 2;
-  return new Graphics()
-    .rect(-half, -half, size * 0.24, size)
-    .rect(half - size * 0.24, -half, size * 0.24, size)
-    .fill(colors.tracks)
-    .rect(-size * 0.3, -size * 0.38, size * 0.6, size * 0.76)
-    .fill(colors.hull)
-    .rect(-size * 0.06, -half, size * 0.12, size * 0.52)
-    .fill(0xe8eef2);
 }

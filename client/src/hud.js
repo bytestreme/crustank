@@ -26,6 +26,7 @@ function createHud() {
   let lastChoked = 0;
   let lastAt = 0;
   let destroyedAt = null;
+  let lostWord = "";
 
   function text(id, value, mood = "") {
     const target = element(id);
@@ -125,7 +126,7 @@ function createHud() {
       frames += 1;
       if (destroyedAt !== null) {
         const left = Math.max(0, RESPAWN_MS - (performance.now() - destroyedAt)) / 1000;
-        say("Destroyed", left > 0 ? `back in ${left.toFixed(1)} s` : "looking for a safe place");
+        say(lostWord, left > 0 ? `back in ${left.toFixed(1)} s` : "looking for a safe place");
       }
     },
 
@@ -143,6 +144,13 @@ function createHud() {
 
     delay(millis) {
       element("delay").textContent = millis > 0 ? `+${millis} ms` : "";
+    },
+
+    words({ move, fire, lost }) {
+      lostWord = lost;
+      element("move-key").textContent = move;
+      element("fire-word").textContent = fire;
+      element("fire-key").textContent = fire.toLowerCase();
     },
 
     say,

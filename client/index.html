@@ -9,6 +9,11 @@
   <main id="screen">
     <section id="stage">
       <div id="field"></div>
+      <dl id="kit" title="Your upgrades: they hide under the bricks and are gone when you are blown up" hidden>
+        <div><dt>bombs</dt><dd id="kit-bombs"></dd></div>
+        <div><dt>range</dt><dd id="kit-range"></dd></div>
+        <div><dt>speed</dt><dd id="kit-speed"></dd></div>
+      </dl>
       <div id="notice"><strong>Connecting…</strong><span></span></div>
     </section>
     <div id="stick" role="img" aria-label="Joystick: slide to drive">
@@ -21,7 +26,7 @@
         <circle class="knob" r="24"/>
       </svg>
     </div>
-    <button id="fire" type="button"><span>Fire</span></button>
+    <button id="fire" type="button"><span id="fire-word">Fire</span></button>
     <aside>
       <header>
         <h1>crustank</h1>
@@ -92,7 +97,7 @@
         </dl>
       </section>
       <footer>
-        <p id="keys"><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> drive &nbsp; <kbd>space</kbd> fire</p>
+        <p id="keys"><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> <span id="move-key">drive</span> &nbsp; <kbd>space</kbd> <span id="fire-key">fire</span></p>
       </footer>
     </aside>
   </main>
