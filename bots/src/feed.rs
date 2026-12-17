@@ -43,11 +43,11 @@ impl Feed {
             Some(Kind::Delta(delta)) => {
                 let passed = delta.tick.saturating_sub(self.sight.tick) as i32;
                 self.sight.tick = delta.tick;
-                for tank in delta.tanks {
+                for tank in delta.bodies {
                     self.sight
                         .place(tank.id, spot(tank.x, tank.y, tank.direction()));
                 }
-                for id in delta.gone_tanks {
+                for id in delta.gone_bodies {
                     self.sight.forget(id);
                 }
                 for chunk in delta.chunks {
@@ -56,7 +56,7 @@ impl Feed {
                 for bullet in self.bullets.values_mut() {
                     *bullet = bullet.ahead(BULLET_SPEED * passed);
                 }
-                for id in delta.gone_bullets {
+                for id in delta.gone_things {
                     self.bullets.remove(&id);
                 }
                 for bullet in delta.bullets {
@@ -75,12 +75,12 @@ impl Feed {
                     .tanks
                     .keys()
                     .copied()
-                    .filter(|&id| snapshot.tanks.iter().all(|tank| tank.id != id))
+                    .filter(|&id| snapshot.bodies.iter().all(|tank| tank.id != id))
                     .collect();
                 for id in gone {
                     self.sight.forget(id);
                 }
-                for tank in &snapshot.tanks {
+                for tank in &snapshot.bodies {
                     self.sight
                         .place(tank.id, spot(tank.x, tank.y, tank.direction()));
                 }
@@ -161,7 +161,7 @@ pub fn wire_direction(direction: Direction) -> protocol::Direction {
 
 #[cfg(test)]
 mod tests {
-    use crustank_protocol::{Bullet, Delta, Place, Snapshot, Tank, Walls, Welcome};
+    use crustank_protocol::{Body, Bullet, Delta, Place, Snapshot, Walls, Welcome};
 
     use super::*;
 
@@ -177,6 +177,7 @@ mod tests {
             field_tiles: 32,
             view_tiles: 26,
             chunk_tiles: 16,
+            ..Welcome::default()
         })));
         feed
     }
@@ -184,7 +185,7 @@ mod tests {
     #[test]
     fn tanks_appear_move_and_leave() {
         let mut feed = welcomed();
-        let tank = |x| Tank {
+        let tank = |x| Body {
             id: 5,
             x,
             y: 8,
@@ -193,18 +194,18 @@ mod tests {
 
         feed.apply(message(Kind::Delta(Delta {
             tick: 1,
-            tanks: vec![tank(40)],
+            bodies: vec![tank(40)],
             ..Default::default()
         })));
         feed.apply(message(Kind::Delta(Delta {
             tick: 2,
-            tanks: vec![tank(38)],
+            bodies: vec![tank(38)],
             ..Default::default()
         })));
         let seen = feed.sight.own();
         feed.apply(message(Kind::Delta(Delta {
             tick: 3,
-            gone_tanks: vec![5],
+            gone_bodies: vec![5],
             ..Default::default()
         })));
 
@@ -222,9 +223,9 @@ mod tests {
         let direction = protocol::Direction::Left as i32;
         message(Kind::Snapshot(Snapshot {
             tick,
-            tanks: tanks
+            bodies: tanks
                 .iter()
-                .map(|&(id, x)| Tank {
+                .map(|&(id, x)| Body {
                     id,
                     x,
                     y: 8,
@@ -240,8 +241,7 @@ mod tests {
                     direction,
                 })
                 .collect(),
-            ack: 0,
-            choked: 0,
+            ..Snapshot::default()
         }))
     }
 
@@ -321,7 +321,7 @@ mod tests {
         let flying = feed.sight.bullets.clone();
         feed.apply(message(Kind::Delta(Delta {
             tick: 13,
-            gone_bullets: vec![3],
+            gone_things: vec![3],
             ..Default::default()
         })));
 
@@ -334,7 +334,7 @@ mod tests {
     fn reload_counts_down_after_a_shot_and_resets_with_a_new_tank() {
         let mut feed = welcomed();
         let at = |tick, alive: bool| {
-            let tank = Tank {
+            let tank = Body {
                 id: 5,
                 x: 8,
                 y: 8,
@@ -342,8 +342,8 @@ mod tests {
             };
             message(Kind::Delta(Delta {
                 tick,
-                tanks: if alive { vec![tank] } else { Vec::new() },
-                gone_tanks: if alive { Vec::new() } else { vec![5] },
+                bodies: if alive { vec![tank] } else { Vec::new() },
+                gone_bodies: if alive { Vec::new() } else { vec![5] },
                 ..Default::default()
             }))
         };

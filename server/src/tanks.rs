@@ -13,6 +13,8 @@ use crate::{
 };
 
 impl Rules for State {
+    const GAME: protocol::Game = protocol::Game::Tanks;
+
     fn tick(&self) -> u64 {
         self.tick
     }
@@ -66,7 +68,7 @@ impl Battle {
         }
     }
 
-    fn tanks(&self, area: Area) -> impl Iterator<Item = protocol::Tank> {
+    fn tanks(&self, area: Area) -> impl Iterator<Item = protocol::Body> {
         area.candidates(&self.crowd.grid, TANK_SIZE)
             .map(|index| &self.crowd.tanks[index])
             .filter(move |tank| area.touches(tank.x, tank.y, TANK_SIZE))
@@ -86,20 +88,8 @@ impl Scene for Battle {
         Some((tank.x, tank.y))
     }
 
-    fn update(&self, area: Area, seen: &mut Seen, delta: &mut Delta) {
-        let mut visible = BTreeMap::new();
-        for tank in self.tanks(area) {
-            if seen.players.get(&tank.id) != Some(&tank) {
-                delta.tanks.push(tank);
-            }
-            visible.insert(tank.id, tank);
-        }
-        for &id in seen.players.keys() {
-            if !visible.contains_key(&id) {
-                delta.gone_tanks.push(id);
-            }
-        }
-        seen.players = visible;
+    fn update(&self, _: u32, area: Area, seen: &mut Seen, delta: &mut Delta) {
+        seen.bodies(self.tanks(area), delta);
 
         let mut visible = BTreeSet::new();
         for one in self.bullets(area) {
@@ -108,20 +98,17 @@ impl Scene for Battle {
             }
             visible.insert(one.id);
         }
-        delta
-            .gone_bullets
-            .extend(seen.things.difference(&visible).copied());
-        seen.things = visible;
+        seen.things(visible, delta);
     }
 
-    fn show(&self, area: Area, snapshot: &mut Snapshot) {
-        snapshot.tanks = self.tanks(area).collect();
+    fn show(&self, _: u32, area: Area, snapshot: &mut Snapshot) {
+        snapshot.bodies = self.tanks(area).collect();
         snapshot.bullets = self.bullets(area).map(bullet).collect();
     }
 }
 
-fn tank(tank: &Tank) -> protocol::Tank {
-    protocol::Tank {
+fn tank(tank: &Tank) -> protocol::Body {
+    protocol::Body {
         id: tank.id,
         x: tank.x as u32,
         y: tank.y as u32,

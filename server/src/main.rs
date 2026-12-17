@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod bell;
+mod bombers;
 #[cfg(target_os = "linux")]
 mod buffers;
 #[cfg(target_os = "linux")]
@@ -27,7 +28,6 @@ use std::{
     process,
 };
 
-use crustank_tanks::State;
 use socket2::SockRef;
 
 use crate::{game::Game, rules::Rules};
@@ -64,15 +64,14 @@ impl Transport {
         self,
         listener: TcpListener,
         game: Game<impl Rules>,
-        field_tiles: u32,
         webtransport: Option<wt::Settings>,
     ) {
         match self {
-            Self::Tokio => runtime::serve(listener, game, field_tiles, webtransport),
+            Self::Tokio => runtime::serve(listener, game, webtransport),
             #[cfg(target_os = "linux")]
-            Self::Epoll => event_loop::serve(listener, game, field_tiles, epoll::run),
+            Self::Epoll => event_loop::serve(listener, game, epoll::run),
             #[cfg(target_os = "linux")]
-            Self::IoUring => event_loop::serve(listener, game, field_tiles, uring::run),
+            Self::IoUring => event_loop::serve(listener, game, uring::run),
         }
     }
 }
@@ -84,12 +83,11 @@ fn main() {
         process::exit(2);
     };
 
-    let world = world();
-    let field_tiles = world.map.size as u32;
-    println!(
-        "world: {field_tiles}x{field_tiles} tiles, {} spawn points",
-        world.spawns.len()
-    );
+    let game = env::var("GAME").unwrap_or_else(|_| "tanks".to_string());
+    if !["tanks", "bombers"].contains(&game.as_str()) {
+        eprintln!("unknown game {game}: use tanks or bombers");
+        process::exit(2);
+    }
 
     let port = env::var("PORT")
         .ok()
@@ -111,7 +109,11 @@ fn main() {
     let webtransport = wt::Settings::bind(webtransport, certificate_files())
         .inspect_err(|error| eprintln!("no WebTransport, only WebSocket: {error}"))
         .ok();
-    transport.serve(listener, Game::new(world), field_tiles, webtransport);
+    if game == "bombers" {
+        transport.serve(listener, announced(bombers_world()), webtransport);
+    } else {
+        transport.serve(listener, announced(tanks_world()), webtransport);
+    }
 }
 
 fn webtransport_address(default: SocketAddr) -> SocketAddr {
@@ -131,21 +133,35 @@ fn certificate_files() -> Option<wt::Files> {
     })
 }
 
-fn world() -> State {
-    let seed = env::var("SEED")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(DEFAULT_SEED);
-
-    match env::var("WORLD").as_deref() {
-        Ok("classic") => State::default(),
-        Ok(size) => State::generated(seed, world_size(size)),
-        Err(_) => State::generated(seed, DEFAULT_WORLD),
-    }
+fn announced<R: Rules>(rules: R) -> Game<R> {
+    let size = rules.map().size;
+    println!("{:?}: a world of {size}x{size} tiles", R::GAME);
+    Game::new(rules)
 }
 
-fn world_size(text: &str) -> i32 {
-    let size = text.parse().unwrap_or(DEFAULT_WORLD);
+fn tanks_world() -> crustank_tanks::State {
+    if env::var("WORLD").as_deref() == Ok("classic") {
+        return crustank_tanks::State::default();
+    }
+    crustank_tanks::State::generated(seed(), world_size())
+}
+
+fn bombers_world() -> crustank_bombers::State {
+    crustank_bombers::State::generated(seed(), world_size())
+}
+
+fn seed() -> u64 {
+    env::var("SEED")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_SEED)
+}
+
+fn world_size() -> i32 {
+    let size = env::var("WORLD")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_WORLD);
     size.clamp(16, 1024) / 2 * 2
 }
 
@@ -160,8 +176,8 @@ mod tests {
 
     use crustank_core::Map;
     use crustank_protocol::{
-        ClientMessage, Delta, Direction, Input, ServerMessage, Welcome, client_message,
-        server_message::Kind,
+        self as protocol, ClientMessage, Delta, Direction, Input, ServerMessage, Welcome,
+        client_message, server_message::Kind,
     };
     use prost::Message as _;
     use tungstenite::{Message, WebSocket, client};
@@ -177,11 +193,20 @@ mod tests {
             .collect()
     }
 
+    const SPAWNS: [(i32, i32); 2] = [(0, 0), (64, 64)];
+
     fn start(transport: Transport) -> SocketAddr {
-        let world = State::with_map(Map::empty(SIZE as i32), vec![(0, 0), (64, 64)]);
+        let map = Map::empty(SIZE as i32);
+        start_game(
+            transport,
+            crustank_tanks::State::with_map(map, SPAWNS.to_vec()),
+        )
+    }
+
+    fn start_game(transport: Transport, rules: impl Rules) -> SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || transport.serve(listener, Game::new(world), SIZE, None));
+        thread::spawn(move || transport.serve(listener, Game::new(rules), None));
         address
     }
 
@@ -208,9 +233,13 @@ mod tests {
         }
 
         fn drive(&mut self, direction: Direction, sequence: u32) {
+            self.press(Some(direction), false, sequence);
+        }
+
+        fn press(&mut self, direction: Option<Direction>, fire: bool, sequence: u32) {
             let input = Input {
-                direction: Some(direction as i32),
-                fire: false,
+                direction: direction.map(|direction| direction as i32),
+                fire,
                 sequence,
                 seen_tick: 0,
             };
@@ -234,7 +263,7 @@ mod tests {
         }
 
         fn wait_for_tank(&mut self, id: u32) {
-            self.wait_for(|delta| delta.tanks.iter().any(|tank| tank.id == id));
+            self.wait_for(|delta| delta.bodies.iter().any(|tank| tank.id == id));
         }
     }
 
@@ -266,9 +295,30 @@ mod tests {
 
             let delta = player.wait_for(|delta| delta.ack == 41);
             assert!(
-                delta.tanks.iter().any(|tank| tank.id == id),
+                delta.bodies.iter().any(|tank| tank.id == id),
                 "{transport:?}"
             );
+        }
+    }
+
+    #[test]
+    fn bombers_place_a_bomb_and_see_it_explode() {
+        for transport in transports() {
+            let map = Map::empty(SIZE as i32);
+            let rules = crustank_bombers::State::with_map(map, SPAWNS.to_vec(), 1);
+            let mut player = Player::join(start_game(transport, rules));
+            let id = player.id();
+            assert_eq!(player.welcome.game(), protocol::Game::Bombers);
+            assert!(player.wait_for(|delta| delta.kit.is_some()).kit.is_some());
+
+            player.press(None, true, 1);
+            player.press(None, false, 2);
+            let bomb = player.wait_for(|delta| !delta.bombs.is_empty()).bombs[0];
+            let end = player.wait_for(|delta| !delta.blasts.is_empty());
+
+            assert_eq!(end.tick, bomb.explodes_at + 1, "{transport:?}");
+            assert!(end.gone_things.contains(&bomb.id), "{transport:?}");
+            assert!(end.gone_bodies.contains(&id), "{transport:?}");
         }
     }
 
@@ -283,7 +333,7 @@ mod tests {
             first.wait_for_tank(id);
             drop(second);
 
-            first.wait_for(|delta| delta.gone_tanks.contains(&id));
+            first.wait_for(|delta| delta.gone_bodies.contains(&id));
         }
     }
 

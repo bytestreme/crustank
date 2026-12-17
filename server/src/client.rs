@@ -75,7 +75,7 @@ impl<S: Read + Write> Client<S> {
             events.push(Event::Join(self.id, self.profile.get()));
             shared.stats.connected(Protocol::WebSocket);
             println!("player {} connected", self.id);
-            let welcome = wire::welcome(self.id, shared.field_tiles);
+            let welcome = wire::welcome(self.id, shared.about);
             shared.stats.sent(welcome.len());
             unless_blocked(socket.write(Message::Binary(welcome)))?;
         }

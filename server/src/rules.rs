@@ -4,9 +4,11 @@ use std::{
 };
 
 use crustank_core::{Area, Inputs, Map};
-use crustank_protocol::{self as protocol, Delta, Snapshot};
+use crustank_protocol::{self as protocol, Body, Delta, Kit, Snapshot};
 
 pub trait Rules: Send + 'static {
+    const GAME: protocol::Game;
+
     fn tick(&self) -> u64;
     fn map(&self) -> &Map;
     fn scores(&self) -> &BTreeMap<u32, u32>;
@@ -20,14 +22,40 @@ pub trait Rules: Send + 'static {
 
 pub trait Scene: Send + Sync {
     fn position(&self, id: u32) -> Option<(i32, i32)>;
-    fn update(&self, area: Area, seen: &mut Seen, delta: &mut Delta);
-    fn show(&self, area: Area, snapshot: &mut Snapshot);
+    fn update(&self, me: u32, area: Area, seen: &mut Seen, delta: &mut Delta);
+    fn show(&self, me: u32, area: Area, snapshot: &mut Snapshot);
 }
 
 #[derive(Default)]
 pub struct Seen {
-    pub players: BTreeMap<u32, protocol::Tank>,
+    pub kit: Option<Kit>,
     pub things: BTreeSet<u32>,
+    bodies: BTreeMap<u32, Body>,
+}
+
+impl Seen {
+    pub fn bodies(&mut self, bodies: impl Iterator<Item = Body>, delta: &mut Delta) {
+        let mut visible = BTreeMap::new();
+        for body in bodies {
+            if self.bodies.get(&body.id) != Some(&body) {
+                delta.bodies.push(body);
+            }
+            visible.insert(body.id, body);
+        }
+        for &id in self.bodies.keys() {
+            if !visible.contains_key(&id) {
+                delta.gone_bodies.push(id);
+            }
+        }
+        self.bodies = visible;
+    }
+
+    pub fn things(&mut self, visible: BTreeSet<u32>, delta: &mut Delta) {
+        delta
+            .gone_things
+            .extend(self.things.difference(&visible).copied());
+        self.things = visible;
+    }
 }
 
 pub struct Nothing;
@@ -37,7 +65,7 @@ impl Scene for Nothing {
         None
     }
 
-    fn update(&self, _: Area, _: &mut Seen, _: &mut Delta) {}
+    fn update(&self, _: u32, _: Area, _: &mut Seen, _: &mut Delta) {}
 
-    fn show(&self, _: Area, _: &mut Snapshot) {}
+    fn show(&self, _: u32, _: Area, _: &mut Snapshot) {}
 }

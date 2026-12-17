@@ -10,6 +10,7 @@ use crustank_protocol::Pilot;
 use crate::{
     rules::Rules,
     view::{Ranking, World, changed_chunks, chunks_per_side},
+    wire::About,
 };
 
 pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
@@ -233,6 +234,13 @@ impl<R: Rules> Game<R> {
             usual_time: Duration::ZERO,
             fresh_map: rules.map().clone(),
             rules,
+        }
+    }
+
+    pub fn about(&self) -> About {
+        About {
+            game: R::GAME,
+            field_tiles: self.rules.map().size as u32,
         }
     }
 

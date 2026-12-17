@@ -59,6 +59,16 @@ impl Map {
         struck
     }
 
+    pub fn cells(&self) -> i32 {
+        self.size / 2
+    }
+
+    pub fn cell(&self, cell_x: i32, cell_y: i32) -> Option<Tile> {
+        let inside = 0..self.cells();
+        (inside.contains(&cell_x) && inside.contains(&cell_y))
+            .then(|| self.tiles[(2 * cell_y * self.size + 2 * cell_x) as usize])
+    }
+
     pub fn fill_cell(&mut self, cell_x: i32, cell_y: i32, tile: Tile) {
         for row in 2 * cell_y..2 * cell_y + 2 {
             for column in 2 * cell_x..2 * cell_x + 2 {
