@@ -8,7 +8,7 @@
 	encode gzip
 	@game path /ws /watch /certificate /tanks/ws /tanks/watch /bombers/ws /bombers/watch
 	reverse_proxy @game 127.0.0.1:3000
-	@rooms path /tanks /bombers
+	@rooms path /tanks /tanks/ /bombers /bombers/
 	rewrite @rooms /index.html
 	@hashed {
 		path /assets/*
