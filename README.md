@@ -7,6 +7,7 @@ Multiplayer tanks in the browser. The server, the game rules and the bots are wr
 ![A battle recorded in the browser](docs/battle.gif)
 
 - One world for everyone, up to 1024×1024 tiles, 30 ticks per second.
+- Bots play around the clock. When the first person joins, the game starts over with all the walls back and every score at zero.
 - The same rules crate runs on the server, in the browser as WebAssembly, inside the bots and as a Python module for training.
 - 4,000 connections on a laptop: the median tick takes 1.3 ms out of the 33 ms available.
 - In a battle with scripted A* bots, the network makes 2.9 kills per death and they make 0.5.

@@ -319,6 +319,18 @@ impl State {
         Self::with_map(map, spawns)
     }
 
+    pub fn restart(&mut self, map: Map) {
+        let players = std::mem::take(&mut self.scores);
+        self.tanks.clear();
+        self.bullets.clear();
+        self.respawns.clear();
+        self.history.clear();
+        self.map = map;
+        for id in players.into_keys() {
+            self.add_tank(id);
+        }
+    }
+
     pub fn add_tank(&mut self, id: u32) {
         self.scores.insert(id, 0);
         self.spawn_tank(id);
