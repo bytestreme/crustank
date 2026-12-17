@@ -146,9 +146,10 @@ function createHud() {
       element("delay").textContent = millis > 0 ? `+${millis} ms` : "";
     },
 
-    words({ move, fire, lost }) {
+    words({ move, fire, lost, pilots }) {
       lostWord = lost;
       element("move-key").textContent = move;
+      element("hunter-name").textContent = pilots.at(2);
       element("fire-word").textContent = fire;
       element("fire-key").textContent = fire.toLowerCase();
     },

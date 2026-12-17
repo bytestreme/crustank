@@ -8,25 +8,31 @@ use crustank_protocol::{self as protocol, Body, Input, ServerMessage, server_mes
 use crate::{
     feed::{direction, unpack},
     mind::{Mind, input},
+    net::BomberPilot,
 };
 
 const REMEMBERED: usize = 64;
+
+pub enum Brain {
+    Planner(Box<Sapper>),
+    Net(Box<BomberPilot>),
+}
 
 pub struct Digger {
     yard: Yard,
     chunk_tiles: i32,
     score: u32,
-    pilot: Sapper,
+    brain: Brain,
     unconfirmed: VecDeque<(u32, Decision)>,
 }
 
 impl Digger {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(brain: Brain) -> Self {
         Self {
             yard: Yard::new(0, Map::empty(2)),
             chunk_tiles: 1,
             score: 0,
-            pilot: Sapper::new(seed),
+            brain,
             unconfirmed: VecDeque::new(),
         }
     }
@@ -72,7 +78,10 @@ impl Digger {
 
 impl Mind for Digger {
     fn name(&self) -> &'static str {
-        "hunter"
+        match self.brain {
+            Brain::Planner(_) => "hunter",
+            Brain::Net(_) => "neural",
+        }
     }
 
     fn hear(&mut self, message: ServerMessage) {
@@ -131,7 +140,10 @@ impl Mind for Digger {
 
     fn act(&mut self, sequence: u32) -> Input {
         let sent = self.unconfirmed.iter().map(|&(_, decision)| decision);
-        let decision = self.pilot.decide(&self.yard, sent);
+        let decision = match &mut self.brain {
+            Brain::Planner(planner) => planner.decide(&self.yard, sent),
+            Brain::Net(pilot) => pilot.decide(&self.yard, sent),
+        };
         if self.unconfirmed.len() == REMEMBERED {
             self.unconfirmed.pop_front();
         }
@@ -204,7 +216,7 @@ mod tests {
     }
 
     fn welcomed() -> Digger {
-        let mut digger = Digger::new(1);
+        let mut digger = Digger::new(Brain::Planner(Box::new(Sapper::new(1))));
         let welcome = Welcome {
             id: ME,
             field_tiles: 32,

@@ -89,6 +89,10 @@ impl Yard {
         })
     }
 
+    pub fn has_company(&self) -> bool {
+        self.bombers.keys().any(|&id| id != self.me)
+    }
+
     pub fn foresee(&self, sent: impl IntoIterator<Item = Decision>) -> Option<Foresight> {
         let mut me = self.own()?;
         let mut tick = self.tick;

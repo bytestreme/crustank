@@ -70,12 +70,13 @@ def advantages(rewards, values, next_values, terminated, over, discount, smoothi
 
 
 def update(net, optimizer, batch, settings):
-    totals = torch.zeros(4)
+    device = batch.seen.device
+    totals = torch.zeros(4, device=device)
     count = 0
     samples = len(batch.seen)
     batches = max(1, round(samples / settings.minibatch))
     for _ in range(settings.epochs):
-        for chosen in torch.randperm(samples).tensor_split(batches):
+        for chosen in torch.randperm(samples).to(device).tensor_split(batches):
             chances, values = net(batch.seen[chosen])
             value_loss = (values - batch.returns[chosen]).pow(2).mean()
 

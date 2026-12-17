@@ -1,25 +1,19 @@
 use std::collections::BTreeMap;
 
-use crustank_bombers::{BEST_KIT, Blast, Bomb, Bomber, CELL, Cell, Kit, Upgrade, reach};
-use crustank_core::{Direction, Map, Rng, Tile};
+use crustank_bombers::{Bomb, Bomber, CELL, Cell, reach};
+use crustank_core::{Direction, Rng};
 
 use crate::{
     Decision,
-    danger::Danger,
     routes::{Routes, Stop},
-    yard::{Foresight, Yard, bomb_of, can_place},
+    scene::{MARGIN, Scene, distance},
+    yard::{Foresight, Yard, can_place},
 };
 
-const MARGIN: u64 = 2;
-const ITEM: i32 = 30;
-const BRICK: i32 = 12;
-const ENEMY: i32 = 20;
-const ENEMY_PER_UPGRADE: i32 = 6;
 const PATIENCE_TICKS: i32 = 30;
 const SHUN_TICKS: u64 = 60;
 const WANDER_TICKS: u64 = 120;
 const WANDER_CELLS: i32 = 4;
-const TRAP_REACH: i32 = 3;
 const REST_TICKS: u64 = 4;
 
 pub struct Sapper {
@@ -53,12 +47,6 @@ impl Held {
         };
         goes_on && self.bombs == timetable(bombs)
     }
-}
-
-struct Scene<'a> {
-    yard: &'a Yard,
-    foresight: Foresight,
-    danger: Danger,
 }
 
 impl Sapper {
@@ -182,82 +170,6 @@ impl Sapper {
     }
 }
 
-impl<'a> Scene<'a> {
-    fn new(yard: &'a Yard, foresight: Foresight) -> Self {
-        Self {
-            danger: Danger::of(&yard.map, &foresight.all_bombs(), yard.blasts.values()),
-            yard,
-            foresight,
-        }
-    }
-
-    fn routes(&self, margin: u64) -> Routes {
-        let Foresight { tick, me, .. } = &self.foresight;
-        Routes::explore(&self.yard.map, &self.danger, me, *tick, margin)
-    }
-
-    fn with_my_bomb(&self) -> Self {
-        let mut next = self.foresight.clone();
-        next.bombs.push(bomb_of(&next.me, next.tick));
-        next.tick += 1;
-        Self::new(self.yard, next)
-    }
-
-    fn enemies(&self) -> impl Iterator<Item = &Bomber> {
-        let me = self.yard.me;
-        self.yard.bombers.values().filter(move |one| one.id != me)
-    }
-
-    fn traps_someone(&self) -> bool {
-        let here = self.foresight.me.cell();
-        let reach = self.foresight.me.kit.range + TRAP_REACH;
-        let mut near = self
-            .enemies()
-            .filter(|enemy| distance(enemy.cell(), here) <= reach)
-            .peekable();
-        if near.peek().is_none() {
-            return false;
-        }
-        let after = self.with_my_bomb();
-        let is_lost = |enemy: &Bomber, scene: &Self| {
-            let map = &scene.yard.map;
-            let routes = Routes::explore(map, &scene.danger, enemy, scene.foresight.tick, 0);
-            routes.nearest_refuge().is_none()
-        };
-        near.any(|enemy| is_lost(enemy, &after) && !is_lost(enemy, self))
-            && after.routes(MARGIN).nearest_refuge().is_some()
-    }
-
-    fn worth_bombing(&self, cell: Cell) -> i32 {
-        let bomb = Bomb {
-            cell,
-            ..bomb_of(&self.foresight.me, self.foresight.tick)
-        };
-        let blast = Blast::of(0, &bomb, |cell| tile(&self.yard.map, cell), 0);
-        let bricks = blast
-            .cells()
-            .filter(|&cell| tile(&self.yard.map, cell) == Some(Tile::Brick))
-            .filter(|&cell| self.danger.is_safe_from(cell, self.foresight.tick))
-            .count() as i32;
-        let enemies = self
-            .enemies()
-            .filter(|enemy| blast.covers(enemy.cell()))
-            .count() as i32;
-        bricks * BRICK + enemies * (ENEMY + ENEMY_PER_UPGRADE * upgrades(self.foresight.me.kit))
-    }
-
-    fn worth_taking(&self, cell: Cell) -> i32 {
-        let kit = self.foresight.me.kit;
-        let items = self.yard.items.values().filter(|item| item.cell == cell);
-        let useful = items.filter(|item| match item.upgrade {
-            Upgrade::Bomb => kit.bombs < BEST_KIT.bombs,
-            Upgrade::Range => kit.range < BEST_KIT.range,
-            Upgrade::Speed => kit.speed < BEST_KIT.speed,
-        });
-        useful.count() as i32 * ITEM
-    }
-}
-
 fn flee(scene: &Scene, routes: &Routes) -> Decision {
     let hasty;
     let refuge = match routes.nearest_refuge() {
@@ -301,24 +213,12 @@ fn bomb() -> Decision {
     }
 }
 
-fn upgrades(kit: Kit) -> i32 {
-    kit.bombs as i32 + kit.range + kit.speed - 5
-}
-
-fn tile(map: &Map, cell: Cell) -> Option<Tile> {
-    map.cell(cell.0, cell.1)
-}
-
-fn distance(a: Cell, b: Cell) -> i32 {
-    (a.0 - b.0).abs() + (a.1 - b.1).abs()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
 
-    use crustank_bombers::{Item, State, step};
-    use crustank_core::{Input, Inputs, TICK_RATE};
+    use crustank_bombers::{Item, State, Upgrade, step};
+    use crustank_core::{Input, Inputs, Map, TICK_RATE, Tile};
 
     use super::*;
 

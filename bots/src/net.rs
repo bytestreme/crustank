@@ -9,8 +9,11 @@ use crustank_core::Rng;
 use crustank_pilot::{
     ACTIONS, DECISION_TICKS, Decision,
     hunter::Hunter,
-    observation::{OBSERVATION, Observation, observe},
+    observation::{OBSERVATION, observe},
+    outlook::{OUTLOOK, survey},
+    sapper::Sapper,
     sight::Sight,
+    yard::Yard,
 };
 use tract_onnx::prelude::*;
 
@@ -22,25 +25,36 @@ type Chances = [f32; ACTIONS as usize];
 pub struct Net(Arc<TypedRunnableModel>);
 
 impl Net {
-    pub fn champion() -> TractResult<Self> {
-        Self::read(&mut &include_bytes!("../nets/champion.onnx")[..])
+    pub fn gunner() -> TractResult<Self> {
+        Self::read(
+            &mut &include_bytes!("../nets/champion.onnx")[..],
+            OBSERVATION,
+        )
     }
 
-    pub fn load(path: impl AsRef<Path>) -> TractResult<Self> {
-        Self::read(&mut BufReader::new(File::open(path)?))
+    pub fn bomber() -> TractResult<Self> {
+        Self::read(&mut &include_bytes!("../nets/bomber.onnx")[..], OUTLOOK)
     }
 
-    fn read(onnx: &mut dyn Read) -> TractResult<Self> {
+    pub fn load_gunner(path: impl AsRef<Path>) -> TractResult<Self> {
+        Self::read(&mut BufReader::new(File::open(path)?), OBSERVATION)
+    }
+
+    pub fn load_bomber(path: impl AsRef<Path>) -> TractResult<Self> {
+        Self::read(&mut BufReader::new(File::open(path)?), OUTLOOK)
+    }
+
+    fn read(onnx: &mut dyn Read, inputs: usize) -> TractResult<Self> {
         let model = tract_onnx::onnx()
             .model_for_read(onnx)?
-            .with_input_fact(0, f32::fact([1, OBSERVATION]).into())?
+            .with_input_fact(0, f32::fact([1, inputs]).into())?
             .into_optimized()?
             .into_runnable()?;
         Ok(Self(model))
     }
 
-    pub fn chances(&self, seen: &Observation) -> TractResult<Chances> {
-        let input = Tensor::from_shape(&[1, OBSERVATION], seen)?;
+    pub fn chances(&self, seen: &[f32]) -> TractResult<Chances> {
+        let input = Tensor::from_shape(&[1, seen.len()], seen)?;
         let output = self.0.run(tvec!(input.into()))?;
         Ok(output[0]
             .try_as_plain_ram()?
@@ -79,6 +93,46 @@ impl NetPilot {
             self.held = Decision::from_action(pick(&chances, self.rng.below(1 << 20)));
             self.next_at = sight.tick + DECISION_TICKS as u32;
         }
+        self.held
+    }
+}
+
+pub struct BomberPilot {
+    net: Net,
+    rng: Rng,
+    scout: Sapper,
+    held: Decision,
+    ticks_left: u64,
+}
+
+impl BomberPilot {
+    pub fn new(net: Net, seed: u64) -> Self {
+        Self {
+            net,
+            rng: Rng::new(seed),
+            scout: Sapper::new(seed),
+            held: Decision::default(),
+            ticks_left: 0,
+        }
+    }
+
+    pub fn decide(&mut self, yard: &Yard, sent: impl IntoIterator<Item = Decision>) -> Decision {
+        if self.ticks_left > 0 {
+            self.ticks_left -= 1;
+            return Decision {
+                fire: false,
+                ..self.held
+            };
+        }
+        if !yard.has_company() {
+            return self.scout.decide(yard, sent);
+        }
+        let Some(seen) = survey(yard, sent) else {
+            return Decision::default();
+        };
+        let chances = self.net.chances(&seen).expect("net accepts an outlook");
+        self.held = Decision::from_action(pick(&chances, self.rng.below(1 << 20)));
+        self.ticks_left = DECISION_TICKS - 1;
         self.held
     }
 }
@@ -132,15 +186,15 @@ mod tests {
     fn net_from_a_file_is_the_same_as_the_built_in_one() {
         let seen = observe(&sight(Some((130, 120)))).unwrap();
 
-        let built_in = Net::champion().unwrap().chances(&seen).unwrap();
-        let from_file = Net::load(CHAMPION).unwrap().chances(&seen).unwrap();
+        let built_in = Net::gunner().unwrap().chances(&seen).unwrap();
+        let from_file = Net::load_gunner(CHAMPION).unwrap().chances(&seen).unwrap();
 
         assert_eq!(built_in, from_file);
     }
 
     #[test]
     fn net_shoots_at_the_enemy_in_front_of_the_gun() {
-        let net = Net::champion().unwrap();
+        let net = Net::gunner().unwrap();
 
         let chances = net
             .chances(&observe(&sight(Some((130, 80)))).unwrap())
@@ -153,7 +207,7 @@ mod tests {
 
     #[test]
     fn decision_is_held_for_as_long_as_in_training() {
-        let mut pilot = NetPilot::new(Net::champion().unwrap(), 1);
+        let mut pilot = NetPilot::new(Net::gunner().unwrap(), 1);
         let mut sight = sight(Some((130, 120)));
 
         let decisions: Vec<Decision> = (0..400)
@@ -174,7 +228,7 @@ mod tests {
 
     #[test]
     fn without_enemies_in_sight_the_tank_patrols() {
-        let mut pilot = NetPilot::new(Net::champion().unwrap(), 1);
+        let mut pilot = NetPilot::new(Net::gunner().unwrap(), 1);
 
         let decision = pilot.decide(&sight(None));
 
@@ -199,7 +253,7 @@ mod tests {
 
     #[test]
     fn standing_enemy_is_always_reached() {
-        let net = Net::champion().unwrap();
+        let net = Net::gunner().unwrap();
         for map in [19, 41, 321, 391] {
             let mut state = State::generated(map, 32);
             state.add_tank(1);
@@ -237,5 +291,67 @@ mod tests {
         let rare = picks.iter().filter(|&&action| action == 2).count();
         assert!(picks.iter().all(|action| [2, 7].contains(action)));
         assert!((2300..=2700).contains(&rare), "{rare}");
+    }
+
+    fn lone_bomber(seed: u64) -> crustank_bombers::State {
+        let mut state = crustank_bombers::State::generated(seed, 64);
+        state.add_bomber(1);
+        state
+    }
+
+    #[test]
+    fn bomber_net_never_picks_certain_death() {
+        let net = Net::bomber().unwrap();
+        let mut state = lone_bomber(3);
+        crustank_bombers::step(
+            &mut state,
+            &Inputs::from([(
+                1,
+                Input {
+                    direction: None,
+                    fire: true,
+                    rewind: 0,
+                },
+            )]),
+        );
+        for _ in 0..60 {
+            crustank_bombers::step(&mut state, &Inputs::new());
+        }
+
+        let seen = survey(&Yard::of(&state, 1), []).unwrap();
+        let chances = net.chances(&seen).unwrap();
+
+        let safe = &seen[OUTLOOK - ACTIONS as usize..];
+        let deadly: f32 = chances
+            .iter()
+            .zip(safe)
+            .filter(|&(_, &safe)| safe == 0.0)
+            .map(|(chance, _)| chance)
+            .sum();
+        assert!((chances.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(safe.contains(&0.0), "{safe:?}");
+        assert!(deadly < 1e-6 || !safe.contains(&1.0), "{chances:?}");
+    }
+
+    #[test]
+    fn bomber_net_breaks_bricks_and_lives() {
+        let net = Net::bomber().unwrap();
+        for seed in 1..=3 {
+            let mut state = lone_bomber(seed);
+            let mut pilot = BomberPilot::new(net.clone(), seed);
+            for _ in 0..60 * TICK_RATE {
+                let Decision { direction, fire } = pilot.decide(&Yard::of(&state, 1), []);
+                let rewind = 0;
+                let input = Input {
+                    direction,
+                    fire,
+                    rewind,
+                };
+                crustank_bombers::step(&mut state, &Inputs::from([(1, input)]));
+                assert!(state.respawns.is_empty(), "seed {seed}");
+            }
+            let broken = state.regrowth.len();
+            assert!(broken > 10, "seed {seed}: {broken} bricks");
+        }
     }
 }

@@ -72,6 +72,11 @@ impl Danger {
             .is_none_or(|flames| flames.iter().all(|flame| flame.until <= tick))
     }
 
+    pub fn burnt_out(&self, cell: Cell) -> u64 {
+        let flames = self.flames.get(&cell).into_iter().flatten();
+        flames.map(|flame| flame.until).max().unwrap_or(0)
+    }
+
     pub fn stay(&self, cell: Cell, tick: u64) -> Window {
         let flames = self.flames.get(&cell).into_iter().flatten();
         let next = flames

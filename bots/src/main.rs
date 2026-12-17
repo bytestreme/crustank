@@ -17,16 +17,16 @@ use std::{
 };
 
 use crustank_core::TICK_RATE;
-use crustank_pilot::{hunter::Hunter, wanderer::Wanderer};
+use crustank_pilot::{hunter::Hunter, sapper::Sapper, wanderer::Wanderer};
 use crustank_protocol::{ServerMessage, server_message::Kind};
 use tokio::time::{interval, sleep};
 
 use crate::{
     delay::Delayed,
-    digger::Digger,
+    digger::{Brain, Digger},
     link::Network,
     mind::{Gunner, Mind, Pilot},
-    net::{Net, NetPilot},
+    net::{BomberPilot, Net, NetPilot},
     times::Times,
 };
 
@@ -43,13 +43,29 @@ enum Mode {
     Net,
     Mix,
     Bomb,
+    BombNet,
+    BombMix,
+}
+
+impl Mode {
+    fn is_bombers(self) -> bool {
+        matches!(self, Self::Bomb | Self::BombNet | Self::BombMix)
+    }
+
+    fn needs_net(self) -> bool {
+        matches!(self, Self::Net | Self::Mix | Self::BombNet | Self::BombMix)
+    }
 }
 
 fn mind(mode: Mode, index: u64, net: Option<&Net>) -> Box<dyn Mind> {
     let seed = index + 1;
     let second_of_pair = index.div_ceil(2) % 2 == 1;
     let pilot = match (mode, net) {
-        (Mode::Bomb, _) => return Box::new(Digger::new(seed)),
+        (Mode::BombNet, Some(net)) => return bomber(net, seed),
+        (Mode::BombMix, Some(net)) if !second_of_pair => return bomber(net, seed),
+        (Mode::Bomb | Mode::BombNet | Mode::BombMix, _) => {
+            return Box::new(Digger::new(Brain::Planner(Box::new(Sapper::new(seed)))));
+        }
         (Mode::Net, Some(net)) => Pilot::Net(Box::new(NetPilot::new(net.clone(), seed))),
         (Mode::Mix, Some(net)) if !second_of_pair => {
             Pilot::Net(Box::new(NetPilot::new(net.clone(), seed)))
@@ -58,6 +74,11 @@ fn mind(mode: Mode, index: u64, net: Option<&Net>) -> Box<dyn Mind> {
         _ => Pilot::Wanderer(Wanderer::new(seed)),
     };
     Box::new(Gunner::new(pilot))
+}
+
+fn bomber(net: &Net, seed: u64) -> Box<dyn Mind> {
+    let pilot = BomberPilot::new(net.clone(), seed);
+    Box::new(Digger::new(Brain::Net(Box::new(pilot))))
 }
 
 #[derive(Default)]
@@ -87,9 +108,15 @@ async fn main() {
             "net" => mode = Mode::Net,
             "mix" => mode = Mode::Mix,
             "bomb" => mode = Mode::Bomb,
+            "bomb-net" => mode = Mode::BombNet,
+            "bomb-mix" => mode = Mode::BombMix,
             path if path.ends_with(".onnx") => {
-                if mode != Mode::Mix {
-                    mode = Mode::Net;
+                if !mode.needs_net() {
+                    mode = if mode.is_bombers() {
+                        Mode::BombNet
+                    } else {
+                        Mode::Net
+                    };
                 }
                 net_path = Some(argument);
             }
@@ -103,9 +130,14 @@ async fn main() {
         step.parse()
             .expect("DELAY_STEP is a number of milliseconds")
     });
-    let net = matches!(mode, Mode::Net | Mode::Mix).then(|| match net_path {
-        Some(path) => Net::load(path).expect("net file is readable"),
-        None => Net::champion().expect("the built-in net is fine"),
+    let net = mode.needs_net().then(|| {
+        let net = match (net_path, mode.is_bombers()) {
+            (Some(path), true) => Net::load_bomber(path),
+            (Some(path), false) => Net::load_gunner(path),
+            (None, true) => Net::bomber(),
+            (None, false) => Net::gunner(),
+        };
+        net.expect("the net is readable")
     });
     let stats = Arc::new(Stats::default());
 
