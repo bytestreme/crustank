@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::view::{Ranking, World, changed_chunks, chunks_per_side};
-use crustank_core::{Input, Inputs, MAX_REWIND, State, TICK_RATE, Tile, step};
+use crustank_core::{Input, Inputs, MAX_REWIND, Map, State, TICK_RATE, Tile, step};
 use crustank_protocol::Pilot;
 
 pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
@@ -214,6 +214,7 @@ fn rewind(tick: u64, seen_tick: u32) -> u32 {
 
 pub struct Game {
     state: State,
+    fresh_map: Map,
     publisher: Publisher,
     commands: Commands,
     profiles: BTreeMap<u32, Profile>,
@@ -229,6 +230,7 @@ impl Game {
             profiles: BTreeMap::new(),
             times: TickTimes::default(),
             usual_time: Duration::ZERO,
+            fresh_map: state.map.clone(),
             state,
         }
     }
@@ -236,6 +238,9 @@ impl Game {
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Join(id, profile) => {
+                if profile.pilot == Pilot::Human && !self.has_people() {
+                    self.state.restart(self.fresh_map.clone());
+                }
                 self.profiles.insert(id, profile);
                 self.state.add_tank(id);
             }
@@ -253,6 +258,12 @@ impl Game {
             }
             Event::Input(id, command) => self.commands.push(id, command),
         }
+    }
+
+    fn has_people(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|profile| profile.pilot == Pilot::Human)
     }
 
     pub fn tick(&mut self) -> Arc<World> {
@@ -460,6 +471,75 @@ mod tests {
         let (person, bot) = (world.ranking.places[&1], world.ranking.places[&2]);
         assert_eq!((person.pilot(), person.ping_ms), (Pilot::Human, 110));
         assert_eq!((bot.pilot(), bot.ping_ms), (Pilot::Neural, 30));
+    }
+
+    const BOT: Profile = Profile {
+        pilot: Pilot::Hunter,
+        ping_ms: 0,
+    };
+
+    fn game_of_bots() -> Game {
+        let mut map = crustank_core::Map::empty(64);
+        map.tiles[70] = Tile::Brick;
+        let mut game = Game::new(State::with_map(map, vec![(0, 0), (64, 64), (128, 128)]));
+        game.apply(Event::Join(1, BOT));
+        game.apply(Event::Join(2, BOT));
+        for _ in 0..20 {
+            game.tick();
+        }
+        game.state.scores.insert(1, 50);
+        game.state.map.tiles[70] = Tile::Empty;
+        game.tick();
+        game
+    }
+
+    fn is_untouched(game: &Game) -> bool {
+        game.state.scores[&1] == 50 && game.state.map.tiles[70] == Tile::Empty
+    }
+
+    #[test]
+    fn first_person_starts_the_game_over() {
+        let mut game = game_of_bots();
+        let before = game.tick();
+        game.state.tanks.retain(|tank| tank.id != 2);
+        game.state.respawns.insert(2, game.state.tick + 60);
+
+        game.apply(Event::Join(3, Profile::default()));
+        let after = game.tick();
+
+        assert!(after.tick > before.tick);
+        assert_eq!(after.tiles[70], Tile::Brick);
+        assert!(after.chunk_versions[0] > before.chunk_versions[0]);
+        assert_eq!(after.crowd.tanks.len(), 3);
+        assert!(after.ranking.places.values().all(|place| place.score == 0));
+        assert_eq!(game.state.history.len(), 1);
+    }
+
+    #[test]
+    fn game_goes_on_when_more_people_or_bots_join() {
+        let mut game = game_of_bots();
+        game.apply(Event::Join(3, BOT));
+        assert!(is_untouched(&game));
+
+        let mut game = game_of_bots();
+        game.apply(Event::Join(3, Profile::default()));
+        game.state.scores.insert(1, 50);
+        game.state.map.tiles[70] = Tile::Empty;
+        game.apply(Event::Join(4, Profile::default()));
+        assert!(is_untouched(&game));
+    }
+
+    #[test]
+    fn game_starts_over_again_after_all_the_people_left() {
+        let mut game = game_of_bots();
+        game.apply(Event::Join(3, Profile::default()));
+        game.state.scores.insert(1, 50);
+        game.apply(Event::Leave(3));
+        assert_eq!(game.state.scores[&1], 50);
+
+        game.apply(Event::Join(4, Profile::default()));
+
+        assert_eq!(game.state.scores[&1], 0);
     }
 
     #[test]
