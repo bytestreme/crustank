@@ -28,7 +28,7 @@ use crate::{
     stats::{Protocol, REPORT, Stats},
     status::Reporter,
     view::{Viewer, World},
-    wire::{self, Request},
+    wire::{self, About, Request},
     ws, wt,
 };
 
@@ -39,7 +39,7 @@ const STATUS: Duration = Duration::from_secs(1);
 pub struct Shared {
     pub worlds: watch::Sender<Arc<World>>,
     pub stats: Stats,
-    field_tiles: u32,
+    about: About,
     events: mpsc::Sender<Event>,
     last_id: AtomicU32,
     spectators: Arc<Semaphore>,
@@ -79,14 +79,14 @@ impl Visit {
 
     pub fn welcome(&self) -> Bytes {
         match self.spectator {
-            Some(_) => wire::spectator_welcome(self.shared.field_tiles),
-            None => wire::welcome(self.id, self.shared.field_tiles),
+            Some(_) => wire::spectator_welcome(self.shared.about),
+            None => wire::welcome(self.id, self.shared.about),
         }
     }
 
     pub fn viewer(&self) -> Viewer {
         match self.spectator {
-            Some(_) => Viewer::of_everything(self.shared.field_tiles as i32 * TILE),
+            Some(_) => Viewer::of_everything(self.shared.about.field_tiles as i32 * TILE),
             None => Viewer::new(self.id),
         }
     }
@@ -148,11 +148,11 @@ pub fn fresh(status: &mut watch::Receiver<Bytes>) -> Option<Bytes> {
 pub async fn serve(
     listener: TcpListener,
     game: Game<impl Rules>,
-    field_tiles: u32,
     webtransport: Option<wt::Settings>,
 ) {
     let (worlds, _) = watch::channel(Arc::new(World::default()));
     let (events, inbox) = mpsc::channel(EVENT_BATCH);
+    let about = game.about();
     tokio::spawn(play(game, inbox, worlds.clone()));
 
     let door = match webtransport {
@@ -166,7 +166,7 @@ pub async fn serve(
         None => None,
     };
     let shared = Arc::new(Shared {
-        field_tiles,
+        about,
         worlds,
         events,
         stats: Stats::default(),

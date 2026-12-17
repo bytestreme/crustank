@@ -15,6 +15,7 @@ use crate::{
     rules::Rules,
     stats::{REPORT, Stats},
     view::World,
+    wire::About,
 };
 
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
@@ -22,7 +23,7 @@ const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 pub type Worker = fn(&Shared, &Door);
 
 pub struct Shared {
-    pub field_tiles: u32,
+    pub about: About,
     pub stats: Stats,
     last_id: AtomicU32,
     events: Mutex<Vec<Event>>,
@@ -31,9 +32,9 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(field_tiles: u32, threads: usize) -> Self {
+    pub fn new(about: About, threads: usize) -> Self {
         Self {
-            field_tiles,
+            about,
             stats: Stats::default(),
             last_id: AtomicU32::new(0),
             events: Mutex::default(),
@@ -87,9 +88,9 @@ impl Door {
     }
 }
 
-pub fn serve(listener: TcpListener, game: Game<impl Rules>, field_tiles: u32, worker: Worker) {
+pub fn serve(listener: TcpListener, game: Game<impl Rules>, worker: Worker) {
     let threads = thread::available_parallelism().map_or(1, usize::from);
-    let shared = Shared::new(field_tiles, threads);
+    let shared = Shared::new(game.about(), threads);
 
     thread::scope(|scope| {
         for door in &shared.doors {
@@ -155,6 +156,10 @@ mod tests {
 
     const SIZE: i32 = 64;
     const TICKS: u64 = 20_000;
+    const ABOUT: About = About {
+        game: State::GAME,
+        field_tiles: SIZE as u32,
+    };
 
     fn world(tick: u64) -> Arc<World> {
         let mut state = State::with_map(Map::empty(SIZE), vec![(0, 0)]);
@@ -198,7 +203,7 @@ mod tests {
     #[test]
     fn stuck_player_skips_ticks_and_then_catches_up() {
         for worker in [epoll::run as Worker, uring::run] {
-            let shared: &Shared = Box::leak(Box::new(Shared::new(SIZE as u32, 1)));
+            let shared: &Shared = Box::leak(Box::new(Shared::new(ABOUT, 1)));
             thread::spawn(move || worker(shared, &shared.doors[0]));
             let mut player = join(shared);
 
@@ -225,7 +230,7 @@ mod tests {
     #[test]
     fn player_who_vanishes_is_reported_once() {
         for worker in [epoll::run as Worker, uring::run] {
-            let shared: &Shared = Box::leak(Box::new(Shared::new(SIZE as u32, 1)));
+            let shared: &Shared = Box::leak(Box::new(Shared::new(ABOUT, 1)));
             thread::spawn(move || worker(shared, &shared.doors[0]));
             for _ in 0..50 {
                 drop(join(shared));

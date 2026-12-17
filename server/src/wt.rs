@@ -325,7 +325,7 @@ mod tests {
         let (listener, settings) = both_ports();
         let address = listener.local_addr().unwrap();
         let game = Game::new(world);
-        thread::spawn(move || runtime::serve(listener, game, SIZE as u32, Some(settings)));
+        thread::spawn(move || runtime::serve(listener, game, Some(settings)));
         address
     }
 
@@ -457,8 +457,8 @@ mod tests {
 
         assert_eq!(walls, 4);
         assert!(second.tick > first.tick);
-        assert_eq!(first.tanks[0].id, player.id);
-        assert_eq!(second.tanks, first.tanks);
+        assert_eq!(first.bodies[0].id, player.id);
+        assert_eq!(second.bodies, first.bodies);
     }
 
     #[tokio::test]
@@ -502,7 +502,7 @@ mod tests {
                 break snapshot;
             }
         };
-        assert!(after.tanks[0].x > before.tanks[0].x);
+        assert!(after.bodies[0].x > before.bodies[0].x);
     }
 
     #[tokio::test]
@@ -521,7 +521,7 @@ mod tests {
         let Kind::Snapshot(snapshot) = read(&mut stream).await else {
             panic!("a snapshot was expected");
         };
-        assert!(snapshot.tanks.len() > 250);
+        assert!(snapshot.bodies.len() > 250);
     }
 
     #[tokio::test]
@@ -531,7 +531,7 @@ mod tests {
         let second = Player::join(address).await;
         let id = second.id;
         let sees = |snapshot: &crustank_protocol::Snapshot| {
-            snapshot.tanks.iter().any(|tank| tank.id == id)
+            snapshot.bodies.iter().any(|tank| tank.id == id)
         };
 
         let deadline = Instant::now() + PATIENCE;
@@ -632,11 +632,11 @@ mod tests {
         let seen = loop {
             assert!(Instant::now() < deadline);
             let snapshot = spectator.snapshot().await;
-            if snapshot.tanks.len() == 2 {
+            if snapshot.bodies.len() == 2 {
                 break snapshot;
             }
         };
-        let ids = [seen.tanks[0].id, seen.tanks[1].id];
+        let ids = [seen.bodies[0].id, seen.bodies[1].id];
         let later = loop {
             let snapshot = first.snapshot().await;
             if snapshot.tick > seen.tick {
@@ -645,7 +645,7 @@ mod tests {
         };
 
         assert!(ids.contains(&first.id) && ids.contains(&second.id));
-        assert_eq!(later.tanks.len(), 2);
+        assert_eq!(later.bodies.len(), 2);
     }
 
     #[tokio::test]

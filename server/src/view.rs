@@ -222,7 +222,7 @@ impl Known {
             delta.ack = ack;
             self.ack = ack;
         }
-        world.scene.update(area, &mut self.seen, &mut delta);
+        world.scene.update(me, area, &mut self.seen, &mut delta);
         delta.chunks = self.fresh_chunks(world, area);
         Some(delta)
     }
@@ -234,7 +234,7 @@ impl Known {
             ack: world.acks.get(&me).copied().unwrap_or_default(),
             ..Default::default()
         };
-        world.scene.show(area, &mut snapshot);
+        world.scene.show(me, area, &mut snapshot);
         Some(snapshot)
     }
 
@@ -316,7 +316,7 @@ mod tests {
         }
     }
 
-    fn ids(tanks: &[protocol::Tank]) -> Vec<u32> {
+    fn ids(tanks: &[protocol::Body]) -> Vec<u32> {
         tanks.iter().map(|tank| tank.id).collect()
     }
 
@@ -337,7 +337,7 @@ mod tests {
 
         let delta = Known::default().delta(&world, 1).unwrap();
 
-        assert_eq!(ids(&delta.tanks), vec![1, 2]);
+        assert_eq!(ids(&delta.bodies), vec![1, 2]);
     }
 
     #[test]
@@ -347,7 +347,7 @@ mod tests {
 
         let delta = Known::default().delta(&world, 1).unwrap();
 
-        assert_eq!(ids(&delta.tanks), vec![1, 2]);
+        assert_eq!(ids(&delta.bodies), vec![1, 2]);
     }
 
     #[test]
@@ -362,8 +362,8 @@ mod tests {
             .delta(&world(vec![tank(1, 400, 400), tank(2, 452, 400)]), 1)
             .unwrap();
 
-        assert!(quiet.tanks.is_empty());
-        assert_eq!(ids(&moved.tanks), vec![2]);
+        assert!(quiet.bodies.is_empty());
+        assert_eq!(ids(&moved.bodies), vec![2]);
     }
 
     #[test]
@@ -378,8 +378,8 @@ mod tests {
             .delta(&world(vec![tank(1, 400, 400), tank(2, 450, 400)]), 1)
             .unwrap();
 
-        assert_eq!(left.gone_tanks, vec![2]);
-        assert_eq!(ids(&back.tanks), vec![2]);
+        assert_eq!(left.gone_bodies, vec![2]);
+        assert_eq!(ids(&back.bodies), vec![2]);
     }
 
     #[test]
@@ -391,8 +391,8 @@ mod tests {
             .delta(&world(vec![tank(2, 452, 400), tank(3, 900, 900)]), 1)
             .unwrap();
 
-        assert_eq!(delta.gone_tanks, vec![1]);
-        assert_eq!(ids(&delta.tanks), vec![2]);
+        assert_eq!(delta.gone_bodies, vec![1]);
+        assert_eq!(ids(&delta.bodies), vec![2]);
     }
 
     #[test]
@@ -424,8 +424,8 @@ mod tests {
 
         assert_eq!(appeared.bullets.len(), 1);
         assert!(flying.bullets.is_empty());
-        assert!(flying.gone_bullets.is_empty());
-        assert_eq!(ended.gone_bullets, vec![7]);
+        assert!(flying.gone_things.is_empty());
+        assert_eq!(ended.gone_things, vec![7]);
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
         let snapshot = viewer.known.snapshot(&world, 0).unwrap();
         let walls = viewer.known.walls(&world, 0).unwrap();
 
-        assert_eq!(snapshot.tanks.len(), 2);
+        assert_eq!(snapshot.bodies.len(), 2);
         assert_eq!(
             walls.chunks.len(),
             ((SIZE / CHUNK_TILES) * (SIZE / CHUNK_TILES)) as usize

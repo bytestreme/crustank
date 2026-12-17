@@ -12,21 +12,28 @@ use crate::{
 
 const LONGEST_PING: u32 = 9999;
 
-pub fn welcome(id: u32, field_tiles: u32) -> Bytes {
-    greeting(id, field_tiles, VIEW_TILES as u32)
+#[derive(Debug, Clone, Copy)]
+pub struct About {
+    pub game: protocol::Game,
+    pub field_tiles: u32,
 }
 
-pub fn spectator_welcome(field_tiles: u32) -> Bytes {
-    greeting(0, field_tiles, field_tiles)
+pub fn welcome(id: u32, about: About) -> Bytes {
+    greeting(id, about, VIEW_TILES as u32)
 }
 
-fn greeting(id: u32, field_tiles: u32, view_tiles: u32) -> Bytes {
+pub fn spectator_welcome(about: About) -> Bytes {
+    greeting(0, about, about.field_tiles)
+}
+
+fn greeting(id: u32, about: About, view_tiles: u32) -> Bytes {
     encode(Kind::Welcome(protocol::Welcome {
         protocol: protocol::VERSION,
         id,
-        field_tiles,
+        field_tiles: about.field_tiles,
         view_tiles,
         chunk_tiles: CHUNK_TILES as u32,
+        game: about.game as i32,
     }))
 }
 
@@ -202,13 +209,18 @@ mod tests {
 
     #[test]
     fn welcome_carries_version_id_and_sizes() {
-        let Kind::Welcome(welcome) = decode(welcome(7, 128)) else {
+        let about = About {
+            game: protocol::Game::Bombers,
+            field_tiles: 128,
+        };
+        let Kind::Welcome(welcome) = decode(welcome(7, about)) else {
             panic!("not a welcome");
         };
 
         assert_eq!(welcome.protocol, protocol::VERSION);
         assert_eq!(welcome.id, 7);
         assert_eq!(welcome.field_tiles, 128);
+        assert_eq!(welcome.game(), protocol::Game::Bombers);
         assert_eq!(welcome.view_tiles, VIEW_TILES as u32);
         assert_eq!(welcome.chunk_tiles, CHUNK_TILES as u32);
     }

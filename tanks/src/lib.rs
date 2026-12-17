@@ -4,7 +4,7 @@ use std::{
 };
 
 use crustank_core::{
-    BODY_SIZE, Direction, Grid, Inputs, MAX_REWIND, Map, Rng, TICK_RATE, TILE, Tile,
+    BODY_SIZE, Direction, Grid, Inputs, MAX_REWIND, Map, Rng, TICK_RATE, TILE, Tile, pick_spawn,
 };
 
 pub const FIELD_TILES: i32 = 26;
@@ -19,7 +19,6 @@ pub const RESPAWN_TICKS: u64 = 2 * TICK_RATE;
 const SPAWN_STEP: i32 = 4;
 const SPAWN_MARGIN: i32 = 1;
 const SAFE_DISTANCE: i32 = 12 * TANK_SIZE;
-const SPAWN_CHOICES: usize = 16;
 
 const _: () = assert!(BULLET_SPEED < BULLET_SIZE + TILE);
 const CELLS_PER_WALL: i32 = 24;
@@ -193,29 +192,10 @@ impl State {
     }
 
     fn free_spawn(&self, id: u32) -> (i32, i32) {
-        let count = self.spawns.len();
-        let stride = count.div_ceil(SPAWN_CHOICES);
-        let first = Rng::new(self.tick << 32 | u64::from(id)).below(count as i32) as usize;
-
-        let mut best = (self.spawns[first], -1);
-        for choice in 0..count.min(SPAWN_CHOICES) {
-            let spawn = self.spawns[(first + choice * stride) % count];
-            let distance = self.distance_to_tanks(spawn);
-            if distance >= SAFE_DISTANCE {
-                return spawn;
-            }
-            if distance > best.1 {
-                best = (spawn, distance);
-            }
-        }
-        if best.1 >= TANK_SIZE {
-            return best.0;
-        }
-        self.spawns
-            .iter()
-            .copied()
-            .find(|&spawn| self.distance_to_tanks(spawn) >= TANK_SIZE)
-            .unwrap_or(best.0)
+        let seed = self.tick << 32 | u64::from(id);
+        pick_spawn(&self.spawns, seed, SAFE_DISTANCE, |spawn| {
+            self.distance_to_tanks(spawn)
+        })
     }
 
     fn distance_to_tanks(&self, (x, y): (i32, i32)) -> i32 {

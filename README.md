@@ -52,7 +52,7 @@ cargo run --release -p crustank-bots -- 5 net
 
 The leaderboard tells bots from people, and networks from A*. Bots next to the server would have no ping at all, so `DELAY_STEP=10` gives the first one no delay, the second one 10 ms there and back, the third one 20, and so on; the leaderboard shows it.
 
-Server settings are environment variables: `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; the page and the bots do not play bombers yet), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## Run it on a server
 
@@ -75,7 +75,7 @@ Settings are in `/etc/crustank.env`. Run the script again to update.
 
 ## How it works
 
-**Rules.** `tanks` uses only integers and depends on nothing but `core`. `step(&mut State, &Inputs)` moves the world one tick forward, and the same inputs always give the same result.
+**Rules.** `tanks` and `bombers` use only integers and depend on nothing but `core`. `step(&mut State, &Inputs)` moves the world one tick forward, and the same inputs always give the same result.
 
 **Server.** One task owns the world and advances it 30 times a second. Each connection is a separate task that receives the latest published world and works out what its own client does not know yet. A slow client skips ticks and never holds up the game.
 
@@ -297,6 +297,7 @@ Training keeps snapshots along the way, more often at the start. The picture abo
 | --- | --- |
 | `core` | what any game on a tiled field needs: map, grid, visible area, input |
 | `tanks` | the rules of tanks |
+| `bombers` | the rules of bombers, the second game |
 | `proto`, `protocol` | message schema and the Rust types generated from it |
 | `server` | WebSocket and WebTransport server, game loop; `rules.rs` is all it knows about a game |
 | `wasm` | the rules for the browser |

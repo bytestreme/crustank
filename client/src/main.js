@@ -7,7 +7,7 @@ import { hud } from "./hud.js";
 import { touch } from "./touch.js";
 import "./style.css";
 
-const PROTOCOL_VERSION = 9;
+const PROTOCOL_VERSION = 10;
 const PARAMS = new URLSearchParams(location.search);
 const SECURE = location.protocol === "https:";
 const SERVER = PARAMS.get("server") ?? (SECURE ? location.host : "127.0.0.1:3000");
@@ -362,7 +362,7 @@ function receive(bytes) {
     if (latest !== null && snapshot.tick <= latest.tick) {
       return;
     }
-    latest = { tick: snapshot.tick, tanks: snapshot.tanks, bullets: snapshot.bullets };
+    latest = { tick: snapshot.tick, tanks: snapshot.bodies, bullets: snapshot.bullets };
     settle(snapshot.ack, snapshot.choked);
     return;
   }
@@ -672,8 +672,8 @@ function applyDelta(delta) {
   const flying = latest.bullets.map((bullet) => flown(bullet, ticks));
   latest = {
     tick: delta.tick,
-    tanks: merge(latest.tanks, delta.tanks, delta.goneTanks),
-    bullets: merge(flying, delta.bullets, delta.goneBullets),
+    tanks: merge(latest.tanks, delta.bodies, delta.goneBodies),
+    bullets: merge(flying, delta.bullets, delta.goneThings),
   };
   for (const chunk of delta.chunks) {
     unpackChunk(chunk);
