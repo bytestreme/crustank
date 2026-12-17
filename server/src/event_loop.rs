@@ -144,9 +144,9 @@ fn report(stats: &Stats) {
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::Map;
+    use crustank_core::{Inputs, Map};
     use crustank_protocol::{ServerMessage, server_message::Kind};
-    use crustank_tanks::{Crowd, State};
+    use crustank_tanks::State;
     use prost::Message as _;
     use tungstenite::{Message, WebSocket, client};
 
