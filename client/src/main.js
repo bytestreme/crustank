@@ -214,11 +214,11 @@ function receive(bytes) {
     openField(message.welcome);
     return;
   }
-  if (message.kind === "leaderboard") {
-    renderScores(Leaderboard.toObject(message.leaderboard, { defaults: true }));
+  if (game === null) {
     return;
   }
-  if (myId === null) {
+  if (message.kind === "leaderboard") {
+    renderScores(Leaderboard.toObject(message.leaderboard, { defaults: true }));
     return;
   }
   if (message.kind === "walls") {

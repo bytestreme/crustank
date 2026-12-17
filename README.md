@@ -29,7 +29,7 @@ The bots plan in time as well as in space. For every cell nearby a bot works out
 
 A bot with a slow connection sees the past. It replays its own unconfirmed commands with the rules of the game, as the browser does, and plans from where it will be when the next command arrives.
 
-`cargo run --release -p crustank-pilot --example bombers` plays without a network. 40 bots with delays from 0 to 390 ms, five minutes on a map of 56×56 cells: 164 kills, 26 deaths from a bot's own bomb, and a decision takes 39 µs. A bot on its own did not die once in half an hour.
+`WORLD=112 cargo run --release -p crustank-pilot --example bombers` plays without a network. 40 bots with delays from 0 to 390 ms, five minutes on a map of 56×56 cells: 164 kills, 26 deaths from a bot's own bomb, and a decision takes 39 µs. A bot on its own did not die once in half an hour.
 
 ## Run it
 
