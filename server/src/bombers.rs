@@ -16,6 +16,7 @@ const LONGEST_ARM: i32 = BEST_KIT.range * CELL;
 
 impl Rules for State {
     const GAME: protocol::Game = protocol::Game::Bombers;
+    const NAME: &'static str = "bombers";
 
     fn tick(&self) -> u64 {
         self.tick

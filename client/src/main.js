@@ -16,6 +16,7 @@ const PROTOCOL_VERSION = 10;
 const PARAMS = new URLSearchParams(location.search);
 const SECURE = location.protocol === "https:";
 const SERVER = PARAMS.get("server") ?? (SECURE ? location.host : "127.0.0.1:3000");
+const ROOM = ["/tanks", "/bombers"].find((room) => location.pathname.startsWith(room)) ?? "";
 const LAG = Number(PARAMS.get("lag") ?? 0);
 const PREDICT = PARAMS.get("predict") !== "0";
 const SMOOTH = PARAMS.get("smooth") !== "0";
@@ -28,6 +29,7 @@ const INTERPOLATION_TICKS = 2;
 const SNAPSHOT_LIMIT = 8;
 const SHOWN_PLACES = 8;
 const GAMES = [createTanks, createBombers];
+const GAME_LINKS = ["tanks", "bombers"];
 const NEURAL = 1;
 const HUNTER = 2;
 const REPEATED_INPUTS = 16;
@@ -124,6 +126,8 @@ function showModes() {
     document.getElementById(id).href = address(changes);
   }
   document.getElementById(WATCH ? "watch" : "play").className = "current";
+  document.getElementById("tanks").href = `/${location.search}`;
+  document.getElementById("bombers").href = `/bombers${location.search}`;
   for (const id of ["keys", "stick", "fire"]) {
     document.getElementById(id).hidden = WATCH;
   }
@@ -150,6 +154,7 @@ async function start() {
   Leaderboard = schema.lookupType("crustank.Leaderboard");
   link = await connect({
     server: SERVER,
+    room: ROOM,
     secure: SECURE,
     watch: WATCH,
     onlyWebSocket: ONLY_WEBSOCKET,
@@ -190,6 +195,7 @@ function openField({ game: kind, fieldTiles, viewTiles, chunkTiles }) {
   walls = createWalls({ fieldTiles, chunkTiles, size: TILE * SCALE, setTile: game.setTile });
   world.addChild(createGrid(), walls.layer, game.below, bodiesLayer, game.above);
   hud.words(game.words);
+  document.getElementById(GAME_LINKS[kind]).className = "current";
 }
 
 function receive(bytes) {

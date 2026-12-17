@@ -4,8 +4,8 @@ export async function connect(options) {
   return (await openWebTransport(options)) ?? openWebSocket(options);
 }
 
-function openWebSocket({ server, secure, watch, onOpen, onClose, onMessage }) {
-  const socket = new WebSocket(`${secure ? "wss" : "ws"}://${server}/${watch ? "watch" : "ws"}`);
+function openWebSocket({ server, room, secure, watch, onOpen, onClose, onMessage }) {
+  const socket = new WebSocket(`${secure ? "wss" : "ws"}://${server}${room}/${watch ? "watch" : "ws"}`);
   socket.binaryType = "arraybuffer";
   socket.addEventListener("open", () => onOpen("WebSocket"));
   socket.addEventListener("close", onClose);
@@ -20,7 +20,7 @@ function openWebSocket({ server, secure, watch, onOpen, onClose, onMessage }) {
   };
 }
 
-async function openWebTransport({ server, watch, onlyWebSocket, onOpen, onClose, onMessage }) {
+async function openWebTransport({ server, room, watch, onlyWebSocket, onOpen, onClose, onMessage }) {
   if (onlyWebSocket || !("WebTransport" in window)) {
     return null;
   }
@@ -28,7 +28,7 @@ async function openWebTransport({ server, watch, onlyWebSocket, onOpen, onClose,
   if (trust === null) {
     return null;
   }
-  const transport = new WebTransport(`https://${server}/wt${watch ? "/watch" : ""}`, trust);
+  const transport = new WebTransport(`https://${server}${room}/wt${watch ? "/watch" : ""}`, trust);
   let open = false;
   transport.closed
     .catch(() => {})

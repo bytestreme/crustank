@@ -22,7 +22,7 @@ use wtransport::{
 };
 
 use crate::{
-    runtime::{Shared, Visit, fresh},
+    runtime::{Rooms, Visit, fresh},
     stats::Protocol,
     wire,
 };
@@ -97,13 +97,13 @@ impl Door {
         self.trust.subscribe()
     }
 
-    pub async fn accept(mut self, shared: Arc<Shared>) {
+    pub async fn accept(mut self, rooms: Rooms) {
         let first = Instant::now() + self.renewal();
         let mut renewal = interval_at(first, self.renewal());
         loop {
             tokio::select! {
                 session = self.endpoint.accept() => {
-                    tokio::spawn(greet(session, Arc::clone(&shared)));
+                    tokio::spawn(greet(session, rooms.clone()));
                 }
                 _ = renewal.tick() => {
                     if let Err(error) = self.renew().await {
@@ -165,13 +165,16 @@ fn transport() -> Result<QuicTransportConfig, Box<dyn Error>> {
     Ok(transport)
 }
 
-async fn greet(session: IncomingSession, shared: Arc<Shared>) {
+async fn greet(session: IncomingSession, rooms: Rooms) {
     let Ok(request) = session.await else {
         return;
     };
     let (path, query) = match request.path().split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (request.path(), None),
+    };
+    let Some((shared, path)) = rooms.find(path) else {
+        return request.not_found().await;
     };
     let visit = match path {
         PLAY => Visit::player(shared, Protocol::WebTransport, wire::profile(query)),
@@ -309,7 +312,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{game::Game, runtime};
+    use crate::{
+        game::Game,
+        runtime::{self, Room},
+    };
 
     const SIZE: i32 = 64;
     const PATIENCE: Duration = Duration::from_secs(5);
@@ -324,8 +330,9 @@ mod tests {
     fn start(world: State) -> SocketAddr {
         let (listener, settings) = both_ports();
         let address = listener.local_addr().unwrap();
-        let game = Game::new(world);
-        thread::spawn(move || runtime::serve(listener, game, Some(settings)));
+        let bombers = crustank_bombers::State::with_map(Map::empty(SIZE), vec![(0, 0)], 1);
+        let rooms = vec![Room::of(Game::new(world)), Room::of(Game::new(bombers))];
+        thread::spawn(move || runtime::serve(listener, rooms, Some(settings)));
         address
     }
 
@@ -432,6 +439,18 @@ mod tests {
         let mut message = vec![0; u32::from_be_bytes(length) as usize];
         stream.read_exact(&mut message).await.unwrap();
         ServerMessage::decode(&*message).unwrap().kind.unwrap()
+    }
+
+    #[tokio::test]
+    async fn path_leads_to_its_game() {
+        let address = start(empty_world());
+
+        let tanks = Player::join(address).await;
+        let bombers = Player::come(address, "/bombers/wt").await;
+
+        assert!(tanks.snapshot().await.kit.is_none());
+        assert!(bombers.snapshot().await.kit.is_some());
+        assert_eq!((tanks.id, bombers.id), (1, 1));
     }
 
     #[tokio::test]

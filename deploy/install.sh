@@ -19,6 +19,10 @@ SETTINGS
 elif [ -n "${DOMAIN:-}" ]; then
   sed -i "s/^DOMAIN=.*/DOMAIN=$DOMAIN/" /etc/crustank.env
 fi
+grep -q '^BOMBERS_' /etc/crustank.env || cat >> /etc/crustank.env <<SETTINGS
+BOMBERS_WORLD=88
+BOMBERS_BOTS=24
+SETTINGS
 . /etc/crustank.env
 
 id crustank > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin crustank
@@ -54,7 +58,7 @@ command -v caddy > /dev/null || { apt-get update -q; apt-get install -y -q caddy
 install -m 644 "$HERE/Caddyfile" /etc/caddy/Caddyfile
 mkdir -p /etc/systemd/system/caddy.service.d
 printf '[Service]\nEnvironment=DOMAIN=%s\n' "$DOMAIN" > /etc/systemd/system/caddy.service.d/crustank.conf
-for unit in crustank-{server,bots,shield,certificate}.service crustank-certificate.timer; do
+for unit in crustank-{server,bots,bombers,shield,certificate}.service crustank-certificate.timer; do
   sed "s/@INTERFACE@/$INTERFACE/" "$HERE/$unit" > "/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
@@ -69,10 +73,10 @@ done
 [ -f /etc/crustank/certificate.pem ] || { echo "no certificate, see: journalctl -u caddy"; exit 1; }
 
 systemctl enable --quiet --now crustank-certificate.timer
-systemctl enable --quiet crustank-server crustank-bots crustank-shield
+systemctl enable --quiet crustank-server crustank-bots crustank-bombers crustank-shield
 systemctl restart crustank-shield crustank-server
 sleep 5
-for unit in caddy crustank-server crustank-bots crustank-shield; do
+for unit in caddy crustank-server crustank-bots crustank-bombers crustank-shield; do
   echo "$unit: $(systemctl is-active $unit)"
 done
 echo "https://$DOMAIN"

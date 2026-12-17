@@ -30,8 +30,9 @@ use std::{
 
 use socket2::SockRef;
 
-use crate::{game::Game, rules::Rules};
+use crate::{game::Game, rules::Rules, runtime::Room};
 
+const GAMES: [&str; 2] = ["tanks", "bombers"];
 const DEFAULT_WORLD: i32 = 128;
 const DEFAULT_SEED: u64 = 1;
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -67,7 +68,7 @@ impl Transport {
         webtransport: Option<wt::Settings>,
     ) {
         match self {
-            Self::Tokio => runtime::serve(listener, game, webtransport),
+            Self::Tokio => runtime::serve(listener, vec![Room::of(game)], webtransport),
             #[cfg(target_os = "linux")]
             Self::Epoll => event_loop::serve(listener, game, epoll::run),
             #[cfg(target_os = "linux")]
@@ -83,9 +84,20 @@ fn main() {
         process::exit(2);
     };
 
-    let game = env::var("GAME").unwrap_or_else(|_| "tanks".to_string());
-    if !["tanks", "bombers"].contains(&game.as_str()) {
-        eprintln!("unknown game {game}: use tanks or bombers");
+    let serves_both = matches!(transport, Transport::Tokio);
+    let everything = if serves_both {
+        "tanks,bombers"
+    } else {
+        "tanks"
+    };
+    let games = env::var("GAME").unwrap_or_else(|_| everything.to_string());
+    let games: Vec<&str> = games.split(',').collect();
+    if let Some(game) = games.iter().find(|game| !GAMES.contains(game)) {
+        eprintln!("unknown game {game}: use tanks, bombers or both with a comma");
+        process::exit(2);
+    }
+    if games.len() > 1 && !serves_both {
+        eprintln!("transport {name} serves one game at a time");
         process::exit(2);
     }
 
@@ -109,10 +121,16 @@ fn main() {
     let webtransport = wt::Settings::bind(webtransport, certificate_files())
         .inspect_err(|error| eprintln!("no WebTransport, only WebSocket: {error}"))
         .ok();
-    if game == "bombers" {
-        transport.serve(listener, announced(bombers_world()), webtransport);
-    } else {
-        transport.serve(listener, announced(tanks_world()), webtransport);
+    match games.as_slice() {
+        ["tanks"] => transport.serve(listener, announced(tanks_world()), webtransport),
+        ["bombers"] => transport.serve(listener, announced(bombers_world()), webtransport),
+        several => {
+            let rooms = several.iter().map(|&game| match game {
+                "bombers" => Room::of(announced(bombers_world())),
+                _ => Room::of(announced(tanks_world())),
+            });
+            runtime::serve(listener, rooms.collect(), webtransport);
+        }
     }
 }
 
@@ -135,7 +153,7 @@ fn certificate_files() -> Option<wt::Files> {
 
 fn announced<R: Rules>(rules: R) -> Game<R> {
     let size = rules.map().size;
-    println!("{:?}: a world of {size}x{size} tiles", R::GAME);
+    println!("{}: a world of {size}x{size} tiles", R::NAME);
     Game::new(rules)
 }
 
@@ -143,11 +161,11 @@ fn tanks_world() -> crustank_tanks::State {
     if env::var("WORLD").as_deref() == Ok("classic") {
         return crustank_tanks::State::default();
     }
-    crustank_tanks::State::generated(seed(), world_size())
+    crustank_tanks::State::generated(seed(), world_size("WORLD"))
 }
 
 fn bombers_world() -> crustank_bombers::State {
-    crustank_bombers::State::generated(seed(), world_size())
+    crustank_bombers::State::generated(seed(), world_size("BOMBERS_WORLD"))
 }
 
 fn seed() -> u64 {
@@ -157,8 +175,9 @@ fn seed() -> u64 {
         .unwrap_or(DEFAULT_SEED)
 }
 
-fn world_size() -> i32 {
-    let size = env::var("WORLD")
+fn world_size(setting: &str) -> i32 {
+    let size = env::var(setting)
+        .or_else(|_| env::var("WORLD"))
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_WORLD);
@@ -217,11 +236,15 @@ mod tests {
 
     impl Player {
         fn join(address: SocketAddr) -> Self {
+            Self::enter(address, "/ws")
+        }
+
+        fn enter(address: SocketAddr, path: &str) -> Self {
             let stream = TcpStream::connect(address).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let (mut socket, _) = client(format!("ws://{address}/ws"), stream).unwrap();
+            let (mut socket, _) = client(format!("ws://{address}{path}"), stream).unwrap();
             let Some(Kind::Welcome(welcome)) = receive(&mut socket) else {
                 panic!("welcome comes first");
             };
@@ -320,6 +343,28 @@ mod tests {
             assert!(end.gone_things.contains(&bomb.id), "{transport:?}");
             assert!(end.gone_bodies.contains(&id), "{transport:?}");
         }
+    }
+
+    #[test]
+    fn both_games_run_side_by_side() {
+        let map = || Map::empty(SIZE as i32);
+        let tanks = crustank_tanks::State::with_map(map(), SPAWNS.to_vec());
+        let bombers = crustank_bombers::State::with_map(map(), SPAWNS.to_vec(), 1);
+        let rooms = vec![Room::of(Game::new(tanks)), Room::of(Game::new(bombers))];
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || runtime::serve(listener, rooms, None));
+
+        let by_default = Player::join(address);
+        let tanks = Player::enter(address, "/tanks/ws");
+        let mut bombers = Player::enter(address, "/bombers/ws");
+
+        assert_eq!(by_default.welcome.game(), protocol::Game::Tanks);
+        assert_eq!(tanks.welcome.game(), protocol::Game::Tanks);
+        assert_eq!(bombers.welcome.game(), protocol::Game::Bombers);
+        assert_eq!((by_default.id(), tanks.id(), bombers.id()), (1, 2, 1));
+        bombers.press(None, true, 1);
+        bombers.wait_for(|delta| !delta.bombs.is_empty());
     }
 
     #[test]

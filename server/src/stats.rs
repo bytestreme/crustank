@@ -44,7 +44,7 @@ impl Stats {
         self.messages.fetch_add(1, Relaxed);
     }
 
-    pub fn report(&self) {
+    pub fn report(&self, game: &str) {
         let bytes = self.bytes.swap(0, Relaxed);
         let messages = self.messages.swap(0, Relaxed);
         let clients = self.open(Protocol::WebSocket) + self.open(Protocol::WebTransport);
@@ -52,7 +52,7 @@ impl Stats {
             (bytes.checked_div(clients), messages.checked_div(clients))
         {
             println!(
-                "net: {clients} clients, {} B/s and {} msg/s per client",
+                "net: {game}, {clients} clients, {} B/s and {} msg/s per client",
                 bytes / REPORT.as_secs(),
                 messages / REPORT.as_secs(),
             );

@@ -18,7 +18,7 @@ case $PROTOCOL in
   *) echo "unknown protocol $PROTOCOL"; exit 2 ;;
 esac
 
-TRANSPORT=$TRANSPORT PORT=$PORT WORLD=256 taskset -c "$SERVER_CPUS" "$BIN/crustank-server" > "$LOG/server" 2>&1 &
+GAME=${GAME:-tanks} TRANSPORT=$TRANSPORT PORT=$PORT WORLD=256 taskset -c "$SERVER_CPUS" "$BIN/crustank-server" > "$LOG/server" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER ${CROWD:-} 2> /dev/null || true; wait 2> /dev/null; rm -rf "$LOG"' EXIT
 sleep 1
