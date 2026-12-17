@@ -12,6 +12,18 @@ Multiplayer tanks in the browser. The server, the game rules and the bots are wr
 - 4,000 connections on a laptop: the median tick takes 1.3 ms out of the 33 ms available.
 - In a battle with scripted A* bots, the network makes 2.9 kills per death and they make 0.5.
 
+## Bombers
+
+A second game on the same server, protocol and page, with its own rules:
+
+![Bombers in the browser](docs/bombers.png)
+
+```bash
+GAME=bombers cargo run --release -p crustank-server
+```
+
+A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near. There are no bots that really play it yet.
+
 ## Run it
 
 You need Rust (built with 1.100), Node.js 22.12 or newer, and [wasm-pack](https://github.com/wasm-bindgen/wasm-pack), which builds the part of the page written in Rust:
@@ -34,7 +46,7 @@ npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page reloads by itself when you change it. After a change in `core`, `tanks` or `wasm` run `npm run wasm`. `npm run build` puts a page ready for any web server into `client/dist`.
+Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page reloads by itself when you change it. After a change in the rules or in `wasm` run `npm run wasm`. `npm run build` puts a page ready for any web server into `client/dist`.
 
 Add five opponents from a third terminal:
 
@@ -52,7 +64,7 @@ cargo run --release -p crustank-bots -- 5 net
 
 The leaderboard tells bots from people, and networks from A*. Bots next to the server would have no ping at all, so `DELAY_STEP=10` gives the first one no delay, the second one 10 ms there and back, the third one 20, and so on; the leaderboard shows it.
 
-Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; the page and the bots do not play bombers yet), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; only the `load` bots play bombers so far), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## Run it on a server
 
