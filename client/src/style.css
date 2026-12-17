@@ -370,6 +370,11 @@ kbd {
   display: none !important;
 }
 
+#stick,
+#fire {
+  display: none;
+}
+
 @media (max-width: 860px) {
   #screen {
     grid-template-columns: minmax(0, 1fr);
@@ -377,5 +382,138 @@ kbd {
 
   aside {
     max-height: none;
+  }
+}
+
+@media (pointer: coarse) {
+  html {
+    overscroll-behavior-y: none;
+  }
+
+  #screen {
+    grid-template:
+      "stage stage" auto
+      "stick fire" auto
+      "panel panel" auto
+      / minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px;
+  }
+
+  #stage {
+    grid-area: stage;
+    touch-action: pan-y;
+  }
+
+  #field {
+    pointer-events: none;
+  }
+
+  #stage,
+  #stick,
+  #fire {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  #stick,
+  #fire {
+    display: block;
+    height: clamp(140px, calc(100svh - 100vw - 16px), 220px);
+    touch-action: none;
+  }
+
+  #stick {
+    grid-area: stick;
+    position: relative;
+  }
+
+  #stick svg {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    overflow: visible;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+
+  #stick .base {
+    fill: var(--card);
+    stroke: var(--line);
+    stroke-width: 2;
+  }
+
+  #stick path {
+    fill: var(--quiet);
+  }
+
+  #stick .knob {
+    fill: var(--line);
+    stroke: var(--quiet);
+    stroke-width: 2;
+  }
+
+  #stick[data-direction="0"] .up,
+  #stick[data-direction="1"] .down,
+  #stick[data-direction="2"] .left,
+  #stick[data-direction="3"] .right {
+    fill: var(--accent);
+  }
+
+  #fire {
+    grid-area: fire;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: 600 16px system-ui, sans-serif;
+  }
+
+  #fire span {
+    display: grid;
+    place-content: center;
+    width: 104px;
+    height: 104px;
+    margin: auto;
+    border: 2px solid var(--bad);
+    border-radius: 50%;
+    background: rgb(226 96 79 / 18%);
+  }
+
+  #fire.pressed span {
+    background: var(--bad);
+  }
+
+  aside {
+    grid-area: panel;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    align-items: start;
+    max-height: none;
+  }
+
+  aside > header,
+  aside > nav {
+    grid-column: 1 / -1;
+  }
+
+  #keys {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) and (orientation: landscape) {
+  #screen {
+    grid-template:
+      "stick stage fire" auto
+      "panel panel panel" auto
+      / minmax(0, 1fr) min(calc(100svh - 16px), calc(100vw - 320px)) minmax(0, 1fr);
+  }
+
+  #stick,
+  #fire {
+    height: 100%;
   }
 }
