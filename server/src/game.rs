@@ -237,6 +237,10 @@ impl<R: Rules> Game<R> {
         }
     }
 
+    pub fn name(&self) -> &'static str {
+        R::NAME
+    }
+
     pub fn about(&self) -> About {
         About {
             game: R::GAME,
@@ -297,7 +301,8 @@ impl<R: Rules> Game<R> {
     fn report(&mut self) {
         let summary = self.times.summarize(TICK);
         println!(
-            "tick: {} players, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
+            "tick: {}, {} players, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
+            R::NAME,
             self.rules.scores().len(),
             millis(summary.median),
             millis(summary.p99),

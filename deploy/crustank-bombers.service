@@ -1,0 +1,23 @@
+[Unit]
+Description=Crustank bots that play bombers
+BindsTo=crustank-server.service
+After=crustank-server.service
+
+[Service]
+User=crustank
+Environment=DELAY_STEP=10
+EnvironmentFile=/etc/crustank.env
+ExecStartPre=/bin/sleep 2
+ExecStart=/opt/crustank/crustank-bots $BOMBERS_BOTS bomb ws://127.0.0.1:3000/bombers/ws
+Restart=always
+RestartSec=2
+CPUWeight=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=crustank-server.service

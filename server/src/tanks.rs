@@ -14,6 +14,7 @@ use crate::{
 
 impl Rules for State {
     const GAME: protocol::Game = protocol::Game::Tanks;
+    const NAME: &'static str = "tanks";
 
     fn tick(&self) -> u64 {
         self.tick

@@ -8,6 +8,7 @@ use crustank_protocol::{self as protocol, Body, Delta, Kit, Snapshot};
 
 pub trait Rules: Send + 'static {
     const GAME: protocol::Game;
+    const NAME: &'static str;
 
     fn tick(&self) -> u64;
     fn map(&self) -> &Map;

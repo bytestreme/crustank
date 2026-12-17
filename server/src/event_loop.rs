@@ -89,6 +89,7 @@ impl Door {
 }
 
 pub fn serve(listener: TcpListener, game: Game<impl Rules>, worker: Worker) {
+    let name = game.name();
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let shared = Shared::new(game.about(), threads);
 
@@ -97,7 +98,7 @@ pub fn serve(listener: TcpListener, game: Game<impl Rules>, worker: Worker) {
             scope.spawn(|| worker(&shared, door));
         }
         scope.spawn(|| play(game, &shared));
-        scope.spawn(|| report(&shared.stats));
+        scope.spawn(|| report(name, &shared.stats));
         accept(&listener, &shared.doors);
     });
 }
@@ -136,10 +137,10 @@ fn play(mut game: Game<impl Rules>, shared: &Shared) {
     }
 }
 
-fn report(stats: &Stats) {
+fn report(name: &str, stats: &Stats) {
     loop {
         thread::sleep(REPORT);
-        stats.report();
+        stats.report(name);
     }
 }
 

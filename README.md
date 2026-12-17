@@ -2,7 +2,7 @@
 
 Multiplayer tanks in the browser. The server, the game rules and the bots are written in Rust. One of the bots is a neural network trained from scratch in this repository.
 
-**[Play it in the browser](https://164-92-195-97.sslip.io)** against bots with a neural network. Arrow keys move the tank, space fires; a phone gets a joystick and a fire button. The server is in Frankfurt. Or [watch the whole map](https://164-92-195-97.sslip.io/?watch) without playing.
+**[Play it in the browser](https://164-92-195-97.sslip.io)** against bots with a neural network. Arrow keys move the tank, space fires; a phone gets a joystick and a fire button. The server is in Frankfurt. Or [watch the whole map](https://164-92-195-97.sslip.io/?watch) without playing. The same server runs a second game, [bombers](https://164-92-195-97.sslip.io/bombers).
 
 ![A battle recorded in the browser](docs/battle.gif)
 
@@ -19,8 +19,8 @@ A second game on the same server, protocol and page, with its own rules:
 ![Bombers in the browser](docs/bombers.png)
 
 ```bash
-GAME=bombers cargo run --release -p crustank-server
-cargo run --release -p crustank-bots -- 10 bomb
+WORLD=64 cargo run --release -p crustank-server
+cargo run --release -p crustank-bots -- 10 bomb ws://127.0.0.1:3000/bombers/ws
 ```
 
 A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near.
@@ -68,11 +68,11 @@ cargo run --release -p crustank-bots -- 5 net
 | `mix` | half of them networks, half A* |
 | `wander` | drives and shoots at random |
 | `load` | the same, but does not follow the battle; for load tests |
-| `bomb` | plays bombers |
+| `bomb` | plays bombers, needs the address of that game: `-- 10 bomb ws://127.0.0.1:3000/bombers/ws` |
 
 The leaderboard tells bots from people, and networks from A*. Bots next to the server would have no ping at all, so `DELAY_STEP=10` gives the first one no delay, the second one 10 ms there and back, the third one 20, and so on; the leaderboard shows it.
 
-Server settings are environment variables: `GAME` (`tanks` by default or `bombers`; its bots are in the `bomb` mode), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
+Server settings are environment variables: `GAME` (`tanks,bombers` by default: the first one is at the root, each has a path of its own, `/tanks` and `/bombers`; `epoll` and `io_uring` serve one game at a time), `WORLD` (side in tiles, 128 by default, or `classic` for a small hand-made map of tanks), `BOMBERS_WORLD` (the same as `WORLD` by default), `SEED`, `HOST` (127.0.0.1 by default, `0.0.0.0` opens the server to the network), `PORT`, `WEBTRANSPORT` (an address with a port, the same as WebSocket by default), `CERTIFICATE` and `CERTIFICATE_KEY` (PEM files for WebTransport, otherwise the server makes its own certificate) and, on Linux, `TRANSPORT` (`tokio` by default, `epoll` or `io_uring`). If you change the address or the port, tell the page, `http://127.0.0.1:8080/?server=127.0.0.1:3001`, and the bots: `-- 5 net ws://127.0.0.1:3001/ws`, or `https://127.0.0.1:3001/wt` for WebTransport.
 
 ## Run it on a server
 

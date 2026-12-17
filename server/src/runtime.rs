@@ -44,7 +44,64 @@ pub struct Shared {
     last_id: AtomicU32,
     spectators: Arc<Semaphore>,
     status: watch::Sender<Bytes>,
-    trust: Option<watch::Receiver<wt::Trust>>,
+}
+
+type Start = dyn FnOnce(mpsc::Receiver<Event>, watch::Sender<Arc<World>>) + Send;
+
+pub struct Room {
+    name: &'static str,
+    about: About,
+    start: Box<Start>,
+}
+
+impl Room {
+    pub fn of(game: Game<impl Rules>) -> Self {
+        Self {
+            name: game.name(),
+            about: game.about(),
+            start: Box::new(|inbox, worlds| {
+                tokio::spawn(play(game, inbox, worlds));
+            }),
+        }
+    }
+
+    fn open(self) -> Arc<Shared> {
+        let (worlds, _) = watch::channel(Arc::new(World::default()));
+        let (events, inbox) = mpsc::channel(EVENT_BATCH);
+        (self.start)(inbox, worlds.clone());
+        let shared = Arc::new(Shared {
+            about: self.about,
+            worlds,
+            events,
+            stats: Stats::default(),
+            last_id: AtomicU32::new(0),
+            spectators: Arc::new(Semaphore::new(SPECTATORS)),
+            status: watch::Sender::default(),
+        });
+        tokio::spawn(report(self.name, Arc::clone(&shared)));
+        tokio::spawn(tell_status(Arc::clone(&shared)));
+        shared
+    }
+}
+
+#[derive(Clone)]
+pub struct Rooms(Arc<Vec<(&'static str, Arc<Shared>)>>);
+
+impl Rooms {
+    pub fn find<'a>(&self, path: &'a str) -> Option<(Arc<Shared>, &'a str)> {
+        for (name, shared) in self.0.iter() {
+            let inside = path
+                .strip_prefix('/')
+                .and_then(|path| path.strip_prefix(name));
+            if let Some(inside) = inside
+                && inside.starts_with('/')
+            {
+                return Some((Arc::clone(shared), inside));
+            }
+        }
+        let (_, first) = self.0.first()?;
+        Some((Arc::clone(first), path))
+    }
 }
 
 pub struct Visit {
@@ -145,16 +202,9 @@ pub fn fresh(status: &mut watch::Receiver<Bytes>) -> Option<Bytes> {
 }
 
 #[tokio::main]
-pub async fn serve(
-    listener: TcpListener,
-    game: Game<impl Rules>,
-    webtransport: Option<wt::Settings>,
-) {
-    let (worlds, _) = watch::channel(Arc::new(World::default()));
-    let (events, inbox) = mpsc::channel(EVENT_BATCH);
-    let about = game.about();
-    tokio::spawn(play(game, inbox, worlds.clone()));
-
+pub async fn serve(listener: TcpListener, rooms: Vec<Room>, webtransport: Option<wt::Settings>) {
+    let rooms = rooms.into_iter().map(|room| (room.name, room.open()));
+    let rooms = Rooms(Arc::new(rooms.collect()));
     let door = match webtransport {
         Some(settings) => match wt::Door::open(settings).await {
             Ok(door) => Some(door),
@@ -165,27 +215,22 @@ pub async fn serve(
         },
         None => None,
     };
-    let shared = Arc::new(Shared {
-        about,
-        worlds,
-        events,
-        stats: Stats::default(),
-        last_id: AtomicU32::new(0),
-        spectators: Arc::new(Semaphore::new(SPECTATORS)),
-        status: watch::Sender::default(),
-        trust: door.as_ref().map(wt::Door::trust),
-    });
-    tokio::spawn(report(Arc::clone(&shared)));
-    tokio::spawn(tell_status(Arc::clone(&shared)));
+    let trust = door.as_ref().map(wt::Door::trust);
     if let Some(door) = door {
-        tokio::spawn(door.accept(Arc::clone(&shared)));
+        tokio::spawn(door.accept(rooms.clone()));
     }
 
-    let app = Router::new()
-        .route("/ws", get(ws::play))
-        .route("/watch", get(ws::watch))
-        .route("/certificate", get(certificate))
-        .with_state(shared);
+    let mut app = Router::new().route("/certificate", get(certificate).with_state(trust));
+    for (index, (name, shared)) in rooms.0.iter().enumerate() {
+        let room = Router::new()
+            .route("/ws", get(ws::play))
+            .route("/watch", get(ws::watch))
+            .with_state(Arc::clone(shared));
+        if index == 0 {
+            app = app.merge(room.clone());
+        }
+        app = app.nest(&format!("/{name}"), room);
+    }
     listener.set_nonblocking(true).unwrap();
     let listener = tokio::net::TcpListener::from_std(listener)
         .unwrap()
@@ -195,8 +240,8 @@ pub async fn serve(
     axum::serve(listener, app).await.unwrap();
 }
 
-async fn certificate(State(shared): State<Arc<Shared>>) -> Response {
-    let Some(trust) = &shared.trust else {
+async fn certificate(State(trust): State<Option<watch::Receiver<wt::Trust>>>) -> Response {
+    let Some(trust) = &trust else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let anyone = [(ACCESS_CONTROL_ALLOW_ORIGIN, "*")];
@@ -245,12 +290,12 @@ async fn tell_status(shared: Arc<Shared>) {
     }
 }
 
-async fn report(shared: Arc<Shared>) {
+async fn report(name: &'static str, shared: Arc<Shared>) {
     let mut ticker = interval(REPORT);
 
     loop {
         ticker.tick().await;
-        shared.stats.report();
+        shared.stats.report(name);
     }
 }
 
