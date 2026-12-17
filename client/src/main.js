@@ -4,6 +4,7 @@ import protobuf from "protobufjs";
 import loadCore, * as core from "../pkg/crustank_wasm.js";
 import schemaText from "../../proto/crustank.proto?raw";
 import { hud } from "./hud.js";
+import { touch } from "./touch.js";
 import "./style.css";
 
 const PROTOCOL_VERSION = 9;
@@ -133,7 +134,9 @@ function showModes() {
     document.getElementById(id).href = address(changes);
   }
   document.getElementById(WATCH ? "watch" : "play").className = "current";
-  document.getElementById("keys").hidden = WATCH;
+  for (const id of ["keys", "stick", "fire"]) {
+    document.getElementById(id).hidden = WATCH;
+  }
   hud.delay(LAG);
 }
 
@@ -570,8 +573,9 @@ function tick() {
   if (WATCH || link === null || !link.isOpen()) {
     return;
   }
-  const direction = held.length > 0 ? held[held.length - 1] : null;
-  const idle = direction === null && !firing;
+  const direction = touch.direction() ?? held.at(-1) ?? null;
+  const fire = touch.takeFire() || firing;
+  const idle = direction === null && !fire;
   if (idle && wasIdle) {
     if (link.loses && pending.length > 0) {
       sendPending();
@@ -581,11 +585,11 @@ function tick() {
   wasIdle = idle;
 
   sequence += 1;
-  const input = { fire: firing, sequence };
+  const input = { fire, sequence };
   if (direction !== null) {
     input.direction = direction;
   }
-  if (firing) {
+  if (fire) {
     input.seenTick = seenTick();
   }
   pending.push(input);
