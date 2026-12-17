@@ -106,8 +106,9 @@ fn pick(chances: &Chances, roll: i32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{Direction, Input, Inputs, Map, State, TICK_RATE, step};
+    use crustank_core::{Direction, Input, Inputs, Map, TICK_RATE};
     use crustank_pilot::sight::Spot;
+    use crustank_tanks::{State, step};
 
     use super::*;
 

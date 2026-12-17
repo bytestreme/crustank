@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 crustank-core = { path = "../core" }
+crustank-tanks = { path = "../tanks" }

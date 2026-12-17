@@ -9,9 +9,11 @@ mod epoll;
 #[cfg(target_os = "linux")]
 mod event_loop;
 mod game;
+mod rules;
 mod runtime;
 mod stats;
 mod status;
+mod tanks;
 #[cfg(target_os = "linux")]
 mod uring;
 mod view;
@@ -25,10 +27,10 @@ use std::{
     process,
 };
 
-use crustank_core::State;
+use crustank_tanks::State;
 use socket2::SockRef;
 
-use crate::game::Game;
+use crate::{game::Game, rules::Rules};
 
 const DEFAULT_WORLD: i32 = 128;
 const DEFAULT_SEED: u64 = 1;
@@ -61,7 +63,7 @@ impl Transport {
     fn serve(
         self,
         listener: TcpListener,
-        game: Game,
+        game: Game<impl Rules>,
         field_tiles: u32,
         webtransport: Option<wt::Settings>,
     ) {

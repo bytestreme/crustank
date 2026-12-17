@@ -1,28 +1,28 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
 };
 
 use bytes::Bytes;
-use crustank_core::{Area, BULLET_SIZE, Bullet, Crowd, Grid, TANK_SIZE, TILE, Tank, Tile};
+use crustank_core::{Area, TILE, Tile};
 use crustank_protocol::{self as protocol, Place, Team};
 
-use crate::{game::Profile, wire};
+use crate::{
+    game::Profile,
+    rules::{Nothing, Scene, Seen},
+    wire,
+};
 
 pub const CHUNK_TILES: i32 = 16;
 
 const CHUNK: i32 = CHUNK_TILES * TILE;
 const TOP_PLACES: usize = 10;
 
-#[derive(Default)]
 pub struct World {
     pub tick: u64,
     pub size: i32,
-    pub crowd: Arc<Crowd>,
-    pub places: HashMap<u32, usize>,
-    pub bullets: Vec<Bullet>,
-    pub bullet_grid: Grid,
+    pub scene: Arc<dyn Scene>,
     pub tiles: Arc<Vec<Tile>>,
     pub chunk_versions: Arc<Vec<u32>>,
     pub acks: BTreeMap<u32, u32>,
@@ -30,19 +30,18 @@ pub struct World {
     pub tick_time: Duration,
 }
 
-impl World {
-    pub fn with_objects(mut self, crowd: Arc<Crowd>, bullets: Vec<Bullet>) -> Self {
-        let positions = bullets.iter().map(|bullet| (bullet.x, bullet.y));
-        self.bullet_grid = Grid::new(self.size * TILE, positions);
-        self.places = crowd
-            .tanks
-            .iter()
-            .enumerate()
-            .map(|(index, tank)| (tank.id, index))
-            .collect();
-        self.crowd = crowd;
-        self.bullets = bullets;
-        self
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            size: 0,
+            scene: Arc::new(Nothing),
+            tiles: Arc::default(),
+            chunk_versions: Arc::default(),
+            acks: BTreeMap::new(),
+            ranking: Arc::default(),
+            tick_time: Duration::ZERO,
+        }
     }
 }
 
@@ -206,8 +205,7 @@ impl Viewer {
 pub struct Known {
     ack: u32,
     area: Option<Area>,
-    tanks: BTreeMap<u32, protocol::Tank>,
-    bullets: BTreeSet<u32>,
+    seen: Seen,
     chunks: BTreeMap<usize, u32>,
 }
 
@@ -224,21 +222,20 @@ impl Known {
             delta.ack = ack;
             self.ack = ack;
         }
-        self.add_tanks(world, area, &mut delta);
-        self.add_bullets(world, area, &mut delta);
+        world.scene.update(area, &mut self.seen, &mut delta);
         delta.chunks = self.fresh_chunks(world, area);
         Some(delta)
     }
 
     pub fn snapshot(&mut self, world: &World, me: u32) -> Option<protocol::Snapshot> {
         let area = self.look(world, me)?;
-        Some(protocol::Snapshot {
+        let mut snapshot = protocol::Snapshot {
             tick: world.tick as u32,
-            tanks: tanks_in(world, area).map(wire::tank).collect(),
-            bullets: bullets_in(world, area).map(wire::bullet).collect(),
             ack: world.acks.get(&me).copied().unwrap_or_default(),
-            choked: 0,
-        })
+            ..Default::default()
+        };
+        world.scene.show(area, &mut snapshot);
+        Some(snapshot)
     }
 
     pub fn walls(&mut self, world: &World, me: u32) -> Option<protocol::Walls> {
@@ -248,41 +245,10 @@ impl Known {
     }
 
     fn look(&mut self, world: &World, me: u32) -> Option<Area> {
-        if let Some(&index) = world.places.get(&me) {
-            let tank = &world.crowd.tanks[index];
-            self.area = Some(Area::around(tank.x, tank.y, world.size * TILE));
+        if let Some((x, y)) = world.scene.position(me) {
+            self.area = Some(Area::around(x, y, world.size * TILE));
         }
         self.area
-    }
-
-    fn add_tanks(&mut self, world: &World, area: Area, delta: &mut protocol::Delta) {
-        let mut visible = BTreeMap::new();
-        for tank in tanks_in(world, area).map(wire::tank) {
-            if self.tanks.get(&tank.id) != Some(&tank) {
-                delta.tanks.push(tank);
-            }
-            visible.insert(tank.id, tank);
-        }
-        for &id in self.tanks.keys() {
-            if !visible.contains_key(&id) {
-                delta.gone_tanks.push(id);
-            }
-        }
-        self.tanks = visible;
-    }
-
-    fn add_bullets(&mut self, world: &World, area: Area, delta: &mut protocol::Delta) {
-        let mut visible = BTreeSet::new();
-        for bullet in bullets_in(world, area) {
-            if !self.bullets.contains(&bullet.id) {
-                delta.bullets.push(wire::bullet(bullet));
-            }
-            visible.insert(bullet.id);
-        }
-        for &id in self.bullets.difference(&visible) {
-            delta.gone_bullets.push(id);
-        }
-        self.bullets = visible;
     }
 
     fn fresh_chunks(&mut self, world: &World, area: Area) -> Vec<protocol::Chunk> {
@@ -298,25 +264,15 @@ impl Known {
     }
 }
 
-fn tanks_in(world: &World, area: Area) -> impl Iterator<Item = &Tank> {
-    area.candidates(&world.crowd.grid, TANK_SIZE)
-        .map(|index| &world.crowd.tanks[index])
-        .filter(move |tank| area.touches(tank.x, tank.y, TANK_SIZE))
-}
-
-fn bullets_in(world: &World, area: Area) -> impl Iterator<Item = &Bullet> {
-    area.candidates(&world.bullet_grid, BULLET_SIZE)
-        .map(|index| &world.bullets[index])
-        .filter(move |bullet| area.touches(bullet.x, bullet.y, BULLET_SIZE))
-}
-
 #[cfg(test)]
 mod tests {
     use crustank_core::{Direction, VIEW_TILES};
 
     use crustank_protocol::Pilot;
+    use crustank_tanks::{Bullet, Crowd, TANK_SIZE, Tank};
 
     use super::*;
+    use crate::tanks::Battle;
 
     const SIZE: i32 = 128;
 
@@ -351,9 +307,13 @@ mod tests {
             size: SIZE,
             tiles: Arc::new(vec![Tile::Empty; (SIZE * SIZE) as usize]),
             chunk_versions: Arc::new(vec![1; chunks as usize]),
+            scene: Arc::new(Battle::new(
+                SIZE * TILE,
+                Arc::new(Crowd::new(SIZE * TILE, tanks)),
+                bullets,
+            )),
             ..World::default()
         }
-        .with_objects(Arc::new(Crowd::new(SIZE * TILE, tanks)), bullets)
     }
 
     fn ids(tanks: &[protocol::Tank]) -> Vec<u32> {

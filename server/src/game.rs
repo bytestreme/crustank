@@ -4,9 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::view::{Ranking, World, changed_chunks, chunks_per_side};
-use crustank_core::{Input, Inputs, MAX_REWIND, Map, State, TICK_RATE, Tile, step};
+use crustank_core::{Input, Inputs, MAX_REWIND, Map, TICK_RATE, Tile};
 use crustank_protocol::Pilot;
+
+use crate::{
+    rules::Rules,
+    view::{Ranking, World, changed_chunks, chunks_per_side},
+};
 
 pub const TICK: Duration = Duration::from_micros(1_000_000 / TICK_RATE);
 
@@ -41,48 +45,45 @@ struct Publisher {
 }
 
 impl Publisher {
-    fn new(state: &State) -> Self {
-        let per_side = chunks_per_side(state.map.size);
+    fn new(rules: &impl Rules) -> Self {
+        let map = rules.map();
+        let per_side = chunks_per_side(map.size);
         Self {
-            tiles: Arc::new(state.map.tiles.clone()),
+            tiles: Arc::new(map.tiles.clone()),
             chunk_versions: Arc::new(vec![1; (per_side * per_side) as usize]),
-            ranking: Arc::new(Ranking::new(0, &state.scores, &BTreeMap::new())),
+            ranking: Arc::new(Ranking::new(0, rules.scores(), &BTreeMap::new())),
         }
     }
 
     fn publish(
         &mut self,
-        state: &State,
+        rules: &impl Rules,
         acks: &BTreeMap<u32, u32>,
         profiles: &BTreeMap<u32, Profile>,
     ) -> World {
-        if *self.tiles != state.map.tiles {
+        let (tick, map, scores) = (rules.tick(), rules.map(), rules.scores());
+        if *self.tiles != map.tiles {
             let mut versions = self.chunk_versions.to_vec();
-            for chunk in changed_chunks(&self.tiles, &state.map.tiles, state.map.size) {
+            for chunk in changed_chunks(&self.tiles, &map.tiles, map.size) {
                 versions[chunk] += 1;
             }
             self.chunk_versions = Arc::new(versions);
-            self.tiles = Arc::new(state.map.tiles.clone());
+            self.tiles = Arc::new(map.tiles.clone());
         }
-        if state.tick.is_multiple_of(RANKING_TICKS)
-            || self.ranking.places.len() != state.scores.len()
-        {
-            self.ranking = Arc::new(Ranking::new(state.tick, &state.scores, profiles));
+        if tick.is_multiple_of(RANKING_TICKS) || self.ranking.places.len() != scores.len() {
+            self.ranking = Arc::new(Ranking::new(tick, scores, profiles));
         }
 
         World {
-            tick: state.tick,
-            size: state.map.size,
+            tick,
+            size: map.size,
+            scene: rules.scene(),
             tiles: Arc::clone(&self.tiles),
             chunk_versions: Arc::clone(&self.chunk_versions),
             acks: acks.clone(),
             ranking: Arc::clone(&self.ranking),
-            ..World::default()
+            tick_time: Duration::ZERO,
         }
-        .with_objects(
-            state.history.back().cloned().unwrap_or_default(),
-            state.bullets.clone(),
-        )
     }
 }
 
@@ -212,8 +213,8 @@ fn rewind(tick: u64, seen_tick: u32) -> u32 {
     ticks_ago.min(MAX_REWIND as u64) as u32
 }
 
-pub struct Game {
-    state: State,
+pub struct Game<R> {
+    rules: R,
     fresh_map: Map,
     publisher: Publisher,
     commands: Commands,
@@ -222,16 +223,16 @@ pub struct Game {
     usual_time: Duration,
 }
 
-impl Game {
-    pub fn new(state: State) -> Self {
+impl<R: Rules> Game<R> {
+    pub fn new(rules: R) -> Self {
         Self {
-            publisher: Publisher::new(&state),
+            publisher: Publisher::new(&rules),
             commands: Commands::default(),
             profiles: BTreeMap::new(),
             times: TickTimes::default(),
             usual_time: Duration::ZERO,
-            fresh_map: state.map.clone(),
-            state,
+            fresh_map: rules.map().clone(),
+            rules,
         }
     }
 
@@ -239,10 +240,10 @@ impl Game {
         match event {
             Event::Join(id, profile) => {
                 if profile.pilot == Pilot::Human && !self.has_people() {
-                    self.state.restart(self.fresh_map.clone());
+                    self.rules.restart(self.fresh_map.clone());
                 }
                 self.profiles.insert(id, profile);
-                self.state.add_tank(id);
+                self.rules.join(id);
             }
             Event::Ping(id, ping_ms) => {
                 if let Some(profile) = self.profiles.get_mut(&id)
@@ -253,7 +254,7 @@ impl Game {
             }
             Event::Leave(id) => {
                 self.profiles.remove(&id);
-                self.state.remove_tank(id);
+                self.rules.leave(id);
                 self.commands.forget(id);
             }
             Event::Input(id, command) => self.commands.push(id, command),
@@ -269,11 +270,11 @@ impl Game {
     pub fn tick(&mut self) -> Arc<World> {
         let started = Instant::now();
 
-        self.commands.advance(self.state.tick);
-        step(&mut self.state, &self.commands.inputs);
+        self.commands.advance(self.rules.tick());
+        self.rules.step(&self.commands.inputs);
         let mut world = self
             .publisher
-            .publish(&self.state, &self.commands.acks, &self.profiles);
+            .publish(&self.rules, &self.commands.acks, &self.profiles);
         world.tick_time = self.usual_time;
 
         let elapsed = started.elapsed();
@@ -288,8 +289,8 @@ impl Game {
     fn report(&mut self) {
         let summary = self.times.summarize(TICK);
         println!(
-            "tick: {} tanks, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
-            self.state.tanks.len(),
+            "tick: {} players, median {:.3} ms, p99 {:.3} ms, max {:.3} ms of {:.1} ms, late {}",
+            self.rules.scores().len(),
             millis(summary.median),
             millis(summary.p99),
             millis(summary.max),
@@ -302,6 +303,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use crustank_core::Direction;
+    use crustank_tanks::State;
 
     use super::*;
 
@@ -478,7 +480,7 @@ mod tests {
         ping_ms: 0,
     };
 
-    fn game_of_bots() -> Game {
+    fn game_of_bots() -> Game<State> {
         let mut map = crustank_core::Map::empty(64);
         map.tiles[70] = Tile::Brick;
         let mut game = Game::new(State::with_map(map, vec![(0, 0), (64, 64), (128, 128)]));
@@ -487,22 +489,22 @@ mod tests {
         for _ in 0..20 {
             game.tick();
         }
-        game.state.scores.insert(1, 50);
-        game.state.map.tiles[70] = Tile::Empty;
+        game.rules.scores.insert(1, 50);
+        game.rules.map.tiles[70] = Tile::Empty;
         game.tick();
         game
     }
 
-    fn is_untouched(game: &Game) -> bool {
-        game.state.scores[&1] == 50 && game.state.map.tiles[70] == Tile::Empty
+    fn is_untouched(game: &Game<State>) -> bool {
+        game.rules.scores[&1] == 50 && game.rules.map.tiles[70] == Tile::Empty
     }
 
     #[test]
     fn first_person_starts_the_game_over() {
         let mut game = game_of_bots();
         let before = game.tick();
-        game.state.tanks.retain(|tank| tank.id != 2);
-        game.state.respawns.insert(2, game.state.tick + 60);
+        game.rules.tanks.retain(|tank| tank.id != 2);
+        game.rules.respawns.insert(2, game.rules.tick + 60);
 
         game.apply(Event::Join(3, Profile::default()));
         let after = game.tick();
@@ -510,9 +512,9 @@ mod tests {
         assert!(after.tick > before.tick);
         assert_eq!(after.tiles[70], Tile::Brick);
         assert!(after.chunk_versions[0] > before.chunk_versions[0]);
-        assert_eq!(after.crowd.tanks.len(), 3);
+        assert_eq!(game.rules.tanks.len(), 3);
         assert!(after.ranking.places.values().all(|place| place.score == 0));
-        assert_eq!(game.state.history.len(), 1);
+        assert_eq!(game.rules.history.len(), 1);
     }
 
     #[test]
@@ -523,8 +525,8 @@ mod tests {
 
         let mut game = game_of_bots();
         game.apply(Event::Join(3, Profile::default()));
-        game.state.scores.insert(1, 50);
-        game.state.map.tiles[70] = Tile::Empty;
+        game.rules.scores.insert(1, 50);
+        game.rules.map.tiles[70] = Tile::Empty;
         game.apply(Event::Join(4, Profile::default()));
         assert!(is_untouched(&game));
     }
@@ -533,13 +535,13 @@ mod tests {
     fn game_starts_over_again_after_all_the_people_left() {
         let mut game = game_of_bots();
         game.apply(Event::Join(3, Profile::default()));
-        game.state.scores.insert(1, 50);
+        game.rules.scores.insert(1, 50);
         game.apply(Event::Leave(3));
-        assert_eq!(game.state.scores[&1], 50);
+        assert_eq!(game.rules.scores[&1], 50);
 
         game.apply(Event::Join(4, Profile::default()));
 
-        assert_eq!(game.state.scores[&1], 0);
+        assert_eq!(game.rules.scores[&1], 0);
     }
 
     #[test]
@@ -547,15 +549,17 @@ mod tests {
         let mut game = Game::new(State::with_map(crustank_core::Map::empty(64), vec![(0, 0)]));
 
         game.apply(Event::Join(1, Profile::default()));
-        let before = game.tick();
+        game.tick();
+        let start = game.rules.tanks[0].x;
         game.apply(Event::Input(1, command(7, Direction::Right)));
         let after = game.tick();
-        game.apply(Event::Leave(1));
-        let empty = game.tick();
 
-        assert!(after.crowd.tanks[0].x > before.crowd.tanks[0].x);
+        assert!(game.rules.tanks[0].x > start);
         assert_eq!(after.acks[&1], 7);
-        assert!(empty.crowd.tanks.is_empty());
+
+        game.apply(Event::Leave(1));
+        game.tick();
+        assert!(game.rules.tanks.is_empty());
     }
 
     fn times(millis: impl IntoIterator<Item = u64>) -> TickTimes {

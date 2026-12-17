@@ -24,6 +24,7 @@ use tokio::{
 
 use crate::{
     game::{Command, Event, Game, Profile, TICK},
+    rules::Rules,
     stats::{Protocol, REPORT, Stats},
     status::Reporter,
     view::{Viewer, World},
@@ -146,7 +147,7 @@ pub fn fresh(status: &mut watch::Receiver<Bytes>) -> Option<Bytes> {
 #[tokio::main]
 pub async fn serve(
     listener: TcpListener,
-    game: Game,
+    game: Game<impl Rules>,
     field_tiles: u32,
     webtransport: Option<wt::Settings>,
 ) {
@@ -206,7 +207,7 @@ async fn certificate(State(shared): State<Arc<Shared>>) -> Response {
 }
 
 async fn play(
-    mut game: Game,
+    mut game: Game<impl Rules>,
     mut events: mpsc::Receiver<Event>,
     worlds: watch::Sender<Arc<World>>,
 ) {
@@ -255,7 +256,8 @@ async fn report(shared: Arc<Shared>) {
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{Direction, Input, Map, State};
+    use crustank_core::{Direction, Input, Map};
+    use crustank_tanks::State;
 
     use super::*;
     use crate::game::Command;

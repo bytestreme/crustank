@@ -8,4 +8,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 crustank-core = { path = "../core" }
+crustank-tanks = { path = "../tanks" }
 wasm-bindgen = "=0.2.130"

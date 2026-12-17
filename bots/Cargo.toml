@@ -7,6 +7,7 @@ edition = "2024"
 crustank-core = { path = "../core" }
 crustank-pilot = { path = "../pilot" }
 crustank-protocol = { path = "../protocol" }
+crustank-tanks = { path = "../tanks" }
 futures-util = "0.3.34"
 prost = "0.14.6"
 socket2 = "0.6.7"

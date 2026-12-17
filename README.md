@@ -34,7 +34,7 @@ npm ci
 npm run dev
 ```
 
-Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page reloads by itself when you change it. After a change in `core` or `wasm` run `npm run wasm`. `npm run build` puts a page ready for any web server into `client/dist`.
+Open http://127.0.0.1:8080. Arrow keys move the tank, space fires. With `?watch` at the end you see the whole map and do not play. The page reloads by itself when you change it. After a change in `core`, `tanks` or `wasm` run `npm run wasm`. `npm run build` puts a page ready for any web server into `client/dist`.
 
 Add five opponents from a third terminal:
 
@@ -75,7 +75,7 @@ Settings are in `/etc/crustank.env`. Run the script again to update.
 
 ## How it works
 
-**Rules.** `core` has no dependencies and uses only integers. `step(&mut State, &Inputs)` moves the world one tick forward, and the same inputs always give the same result.
+**Rules.** `tanks` uses only integers and depends on nothing but `core`. `step(&mut State, &Inputs)` moves the world one tick forward, and the same inputs always give the same result.
 
 **Server.** One task owns the world and advances it 30 times a second. Each connection is a separate task that receives the latest published world and works out what its own client does not know yet. A slow client skips ticks and never holds up the game.
 
@@ -295,10 +295,11 @@ Training keeps snapshots along the way, more often at the start. The picture abo
 
 | Path | Contents |
 | --- | --- |
-| `core` | game rules |
+| `core` | what any game on a tiled field needs: map, grid, visible area, input |
+| `tanks` | the rules of tanks |
 | `proto`, `protocol` | message schema and the Rust types generated from it |
-| `server` | WebSocket and WebTransport server, game loop |
-| `wasm` | `core` for the browser |
+| `server` | WebSocket and WebTransport server, game loop; `rules.rs` is all it knows about a game |
+| `wasm` | the rules for the browser |
 | `client` | the page: PixiJS, plain JavaScript, built with Vite |
 | `pilot` | what a bot sees and how it decides: A*, hunter, network input |
 | `bots` | bot client, load generator, network runner |

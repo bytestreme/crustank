@@ -473,6 +473,7 @@ dependencies = [
  "crustank-core",
  "crustank-pilot",
  "crustank-protocol",
+ "crustank-tanks",
  "futures-util",
  "prost",
  "socket2",
@@ -492,6 +493,7 @@ version = "0.1.0"
 dependencies = [
  "crustank-core",
  "crustank-pilot",
+ "crustank-tanks",
  "numpy",
  "pyo3",
  "rayon",
@@ -502,6 +504,7 @@ name = "crustank-pilot"
 version = "0.1.0"
 dependencies = [
  "crustank-core",
+ "crustank-tanks",
 ]
 
 [[package]]
@@ -521,6 +524,7 @@ dependencies = [
  "bytes",
  "crustank-core",
  "crustank-protocol",
+ "crustank-tanks",
  "io-uring",
  "libc",
  "prost",
@@ -547,10 +551,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustank-tanks"
+version = "0.1.0"
+dependencies = [
+ "crustank-core",
+]
+
+[[package]]
 name = "crustank-wasm"
 version = "0.1.0"
 dependencies = [
  "crustank-core",
+ "crustank-tanks",
  "wasm-bindgen",
 ]
 

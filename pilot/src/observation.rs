@@ -1,4 +1,5 @@
-use crustank_core::{BULLET_SIZE, Direction, RELOAD_TICKS, TANK_SIZE, TICK_RATE, TILE, Tile};
+use crustank_core::{Direction, TICK_RATE, TILE, Tile};
+use crustank_tanks::{BULLET_SIZE, RELOAD_TICKS, TANK_SIZE};
 
 use crate::{
     path::{self, Cell, DIRECTIONS},
