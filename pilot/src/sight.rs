@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crustank_core::{BULLET_SIZE, Direction, Map, TANK_SIZE, TILE, Tile};
+use crustank_core::{Direction, Map, TILE, Tile};
+use crustank_tanks::{BULLET_SIZE, TANK_SIZE};
 
 pub const MUZZLE: i32 = (TANK_SIZE - BULLET_SIZE) / 2;
 

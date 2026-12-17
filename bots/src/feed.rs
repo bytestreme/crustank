@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use crustank_core::{BULLET_SPEED, Direction, Map, RELOAD_TICKS, Tile};
+use crustank_core::{Direction, Map, Tile};
 use crustank_pilot::sight::{Sight, Spot};
 use crustank_protocol::{self as protocol, Chunk, ServerMessage, server_message::Kind};
+use crustank_tanks::{BULLET_SPEED, RELOAD_TICKS};
 
 pub struct Feed {
     pub sight: Sight,

@@ -296,11 +296,12 @@ async fn write(stream: &mut SendStream, message: &[u8]) -> bool {
 mod tests {
     use std::{net::TcpListener, thread};
 
-    use crustank_core::{Map, State};
+    use crustank_core::Map;
     use crustank_protocol::{
         ClientMessage, Direction, Input, Inputs, Pilot, ServerMessage, client_message,
         server_message::Kind,
     };
+    use crustank_tanks::State;
     use prost::Message as _;
     use tokio::time::timeout;
     use wtransport::{

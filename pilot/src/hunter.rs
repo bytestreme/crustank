@@ -1,4 +1,5 @@
-use crustank_core::{BULLET_SIZE, Direction, Rng, TANK_SIZE, Tile, advance};
+use crustank_core::{Direction, Rng, Tile};
+use crustank_tanks::{BULLET_SIZE, TANK_SIZE, advance};
 
 use crate::{
     Decision,
@@ -193,7 +194,8 @@ fn concrete_between(sight: &Sight, me: Spot, enemy: Spot, direction: Direction) 
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{Input, Inputs, Map, State, TILE, step};
+    use crustank_core::{Input, Inputs, Map, TILE};
+    use crustank_tanks::{State, step};
 
     use super::*;
 

@@ -1,6 +1,4 @@
-use crustank_core::{
-    Area, BULLET_SIZE, Input, Inputs, Rng, State, TANK_SIZE, TICK_RATE, Tile, VIEW_TILES, step,
-};
+use crustank_core::{Area, Input, Inputs, Rng, TICK_RATE, Tile, VIEW_TILES};
 use crustank_pilot::{
     DECISION_TICKS, Decision,
     hunter::Hunter,
@@ -8,6 +6,7 @@ use crustank_pilot::{
     sight::{Sight, Spot},
     wanderer::Wanderer,
 };
+use crustank_tanks::{BULLET_SIZE, State, TANK_SIZE, step};
 use rayon::prelude::*;
 
 pub const WORLD_TILES: std::ops::RangeInclusive<i32> = 16..=256;

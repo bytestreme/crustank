@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use crustank_core::{Bullet, Direction, Input, Tank, Tile, VIEW_TILES};
+use crustank_core::{Direction, Input, Tile, VIEW_TILES};
 use crustank_protocol::{
     self as protocol, ClientMessage, Pilot, ServerMessage, client_message, server_message::Kind,
 };
@@ -49,24 +49,6 @@ pub fn leaderboard(ranking: &Ranking, id: u32) -> Bytes {
         own: ranking.places.get(&id).copied(),
         teams: ranking.teams.clone(),
     }))
-}
-
-pub fn tank(tank: &Tank) -> protocol::Tank {
-    protocol::Tank {
-        id: tank.id,
-        x: tank.x as u32,
-        y: tank.y as u32,
-        direction: direction(tank.direction) as i32,
-    }
-}
-
-pub fn bullet(bullet: &Bullet) -> protocol::Bullet {
-    protocol::Bullet {
-        id: bullet.id,
-        x: bullet.x as u32,
-        y: bullet.y as u32,
-        direction: direction(bullet.direction) as i32,
-    }
 }
 
 pub fn chunk(tiles: &[Tile], size: i32, index: usize) -> protocol::Chunk {
@@ -157,7 +139,7 @@ fn command(input: protocol::Input) -> Option<Command> {
     })
 }
 
-fn direction(direction: Direction) -> protocol::Direction {
+pub fn direction(direction: Direction) -> protocol::Direction {
     match direction {
         Direction::Up => protocol::Direction::Up,
         Direction::Down => protocol::Direction::Down,

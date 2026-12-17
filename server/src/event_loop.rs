@@ -12,6 +12,7 @@ use std::{
 use crate::{
     bell::Bell,
     game::{Event, Game, TICK},
+    rules::Rules,
     stats::{REPORT, Stats},
     view::World,
 };
@@ -86,7 +87,7 @@ impl Door {
     }
 }
 
-pub fn serve(listener: TcpListener, game: Game, field_tiles: u32, worker: Worker) {
+pub fn serve(listener: TcpListener, game: Game<impl Rules>, field_tiles: u32, worker: Worker) {
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let shared = Shared::new(field_tiles, threads);
 
@@ -118,7 +119,7 @@ fn accept(listener: &TcpListener, doors: &[Door]) {
     }
 }
 
-fn play(mut game: Game, shared: &Shared) {
+fn play(mut game: Game<impl Rules>, shared: &Shared) {
     let mut events = Vec::new();
     let mut next = Instant::now();
     loop {
@@ -143,8 +144,9 @@ fn report(stats: &Stats) {
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{Crowd, Map, State};
+    use crustank_core::{Inputs, Map};
     use crustank_protocol::{ServerMessage, server_message::Kind};
+    use crustank_tanks::State;
     use prost::Message as _;
     use tungstenite::{Message, WebSocket, client};
 
@@ -157,15 +159,16 @@ mod tests {
     fn world(tick: u64) -> Arc<World> {
         let mut state = State::with_map(Map::empty(SIZE), vec![(0, 0)]);
         state.add_tank(1);
+        state.step(&Inputs::new());
         let world = World {
             tick,
             size: SIZE,
             tiles: Arc::new(state.map.tiles.clone()),
             chunk_versions: Arc::new(vec![tick as u32; 16]),
+            scene: state.scene(),
             ..World::default()
         };
-        let crowd = Crowd::new(state.map.field(), state.tanks.clone());
-        Arc::new(world.with_objects(Arc::new(crowd), Vec::new()))
+        Arc::new(world)
     }
 
     fn join(shared: &Shared) -> WebSocket<TcpStream> {

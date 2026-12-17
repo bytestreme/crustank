@@ -1,4 +1,4 @@
-use crate::{Grid, TANK_SIZE, TILE};
+use crate::{BODY_SIZE, Grid, TILE};
 
 pub const VIEW_TILES: i32 = 26;
 
@@ -35,6 +35,6 @@ impl Area {
 }
 
 fn view_start(position: i32, field: i32) -> i32 {
-    let centered = position + TANK_SIZE / 2 - VIEW / 2;
+    let centered = position + BODY_SIZE / 2 - VIEW / 2;
     centered.clamp(0, (field - VIEW).max(0))
 }

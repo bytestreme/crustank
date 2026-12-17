@@ -1,4 +1,5 @@
-use crustank_core::{Direction, Input, Inputs, Map, State, Tank, Tile};
+use crustank_core::{Direction, Input, Inputs, Map, Tile};
+use crustank_tanks::{State, Tank};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -13,17 +14,17 @@ pub fn tile() -> i32 {
 
 #[wasm_bindgen]
 pub fn tank_size() -> i32 {
-    crustank_core::TANK_SIZE
+    crustank_tanks::TANK_SIZE
 }
 
 #[wasm_bindgen]
 pub fn bullet_size() -> i32 {
-    crustank_core::BULLET_SIZE
+    crustank_tanks::BULLET_SIZE
 }
 
 #[wasm_bindgen]
 pub fn bullet_speed() -> i32 {
-    crustank_core::BULLET_SPEED
+    crustank_tanks::BULLET_SPEED
 }
 
 #[wasm_bindgen]
@@ -74,7 +75,7 @@ impl Game {
                 rewind: 0,
             },
         );
-        crustank_core::step(&mut self.state, &inputs);
+        crustank_tanks::step(&mut self.state, &inputs);
     }
 
     pub fn tank_x(&self, id: u32) -> i32 {
@@ -126,7 +127,8 @@ fn direction_code(direction: Direction) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use crustank_core::{FIELD_TILES, TANK_SPEED, TILE};
+    use crustank_core::TILE;
+    use crustank_tanks::{FIELD_TILES, TANK_SPEED};
 
     use super::*;
 
