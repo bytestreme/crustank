@@ -339,6 +339,7 @@ mod tests {
         for seed in 1..=3 {
             let mut state = lone_bomber(seed);
             let mut pilot = BomberPilot::new(net.clone(), seed);
+            let mut broken = 0;
             for _ in 0..60 * TICK_RATE {
                 let Decision { direction, fire } = pilot.decide(&Yard::of(&state, 1), []);
                 let rewind = 0;
@@ -347,10 +348,11 @@ mod tests {
                     fire,
                     rewind,
                 };
+                let waiting = state.regrowth.len();
                 crustank_bombers::step(&mut state, &Inputs::from([(1, input)]));
+                broken += state.regrowth.len().saturating_sub(waiting);
                 assert!(state.respawns.is_empty(), "seed {seed}");
             }
-            let broken = state.regrowth.len();
             assert!(broken > 10, "seed {seed}: {broken} bricks");
         }
     }

@@ -268,6 +268,7 @@ mod tests {
             let mut seen = VecDeque::new();
             let mut unconfirmed = VecDeque::from(vec![Decision::default(); round_trip]);
             let late = round_trip / 2;
+            let mut broken = 0;
 
             for _ in 0..120 * TICK_RATE {
                 seen.push_back(Yard::of(&state, ME));
@@ -288,11 +289,12 @@ mod tests {
                         },
                     );
                 }
+                let waiting = state.regrowth.len();
                 step(&mut state, &inputs);
+                broken += state.regrowth.len().saturating_sub(waiting);
                 assert!(state.respawns.is_empty(), "seed {seed}, {round_trip} ticks");
             }
 
-            let broken = state.regrowth.len();
             assert!(broken > 20, "seed {seed}: {broken} bricks");
         }
     }

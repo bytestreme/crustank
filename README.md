@@ -23,7 +23,7 @@ WORLD=64 cargo run --release -p crustank-server
 cargo run --release -p crustank-bots -- 10 bomb-mix ws://127.0.0.1:3000/bombers/ws
 ```
 
-A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back when nobody is near.
+A bomb burns for two and a half seconds and explodes in a cross. Bricks hide upgrades (more bombs, longer flames, speed) and grow back after 20 seconds when nobody is near. With 24 bots on 44×44 cells that keeps 35–46% of the bricks standing; at 40 seconds it was 20–35% ([#67](https://github.com/bytestreme/crustank/issues/67)).
 
 Half of the bots are a neural network, the other half are planners.
 
