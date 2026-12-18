@@ -6,7 +6,7 @@ pub const CELL: i32 = BODY_SIZE;
 pub const FUSE_TICKS: u64 = TICK_RATE * 5 / 2;
 pub const BLAST_TICKS: u64 = TICK_RATE / 2;
 pub const RESPAWN_TICKS: u64 = 2 * TICK_RATE;
-pub const REGROW_TICKS: u64 = 40 * TICK_RATE;
+pub const REGROW_TICKS: u64 = 20 * TICK_RATE;
 pub const FIRST_KIT: Kit = Kit {
     bombs: 1,
     range: 2,
